@@ -3,6 +3,8 @@ package app.kaiwa.speech
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -13,6 +15,9 @@ import java.util.Locale
 /**
  * Wraps Android's SpeechRecognizer. Must be created and used on the main thread.
  * Pixel devices ship Google's recognizer, with on-device Japanese once the language pack is installed.
+ *
+ * Each [start] creates a fresh recognizer; callbacks from a previous (cancelled/destroyed) one are ignored,
+ * and at most one of onFinal/onError is delivered per session (some engines send onError after onResults).
  */
 class Listener(private val context: Context) {
     interface Callbacks {
@@ -22,7 +27,9 @@ class Listener(private val context: Context) {
         fun onLevel(rms: Float)
     }
 
+    private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
+    private var retry: Runnable? = null
     var isListening = false
         private set
 
@@ -30,32 +37,65 @@ class Listener(private val context: Context) {
 
     fun start(languageTag: String, cb: Callbacks) {
         stopInternal()
+        isListening = true
+        launch(languageTag, cb, attempt = 0)
+    }
+
+    private fun launch(languageTag: String, cb: Callbacks, attempt: Int) {
         val r = SpeechRecognizer.createSpeechRecognizer(context)
         recognizer = r
+        var ready = false
+        var finished = false
+
+        /** Ends this session once; returns false if it's stale or already ended. */
+        fun end(): Boolean {
+            if (recognizer !== r || finished) return false
+            finished = true
+            isListening = false
+            return true
+        }
+
         r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) = cb.onLevel(rmsdB)
+            override fun onReadyForSpeech(params: Bundle?) { ready = true }
+            override fun onBeginningOfSpeech() { ready = true }
+            override fun onRmsChanged(rmsdB: Float) { if (recognizer === r && !finished) cb.onLevel(rmsdB) }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (recognizer !== r || finished) return
                 partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()?.let { if (it.isNotBlank()) cb.onPartial(it) }
             }
 
             override fun onResults(results: Bundle?) {
-                isListening = false
+                if (!end()) return
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (text.isNullOrBlank()) cb.onError(null) else cb.onFinal(text)
             }
 
             override fun onError(error: Int) {
-                isListening = false
+                if (recognizer !== r || finished) return
+                // Restarting right after the previous recognizer was destroyed (e.g. auto-listen after TTS)
+                // can fail with BUSY/CLIENT while the service is still unbinding: retry with a fresh one.
+                if (!ready && attempt < 2 &&
+                    (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT)
+                ) {
+                    finished = true
+                    recognizer = null
+                    r.destroy()
+                    val again = Runnable { retry = null; launch(languageTag, cb, attempt + 1) }
+                    retry = again
+                    main.postDelayed(again, 300)
+                    return
+                }
+                end()
                 cb.onError(
                     when (error) {
+                        // CLIENT typically follows stopListening() when nothing usable was heard.
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
+                        SpeechRecognizer.ERROR_CLIENT -> if (ready) null else "Recognizer busy — tap the mic again."
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is needed."
                         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                             "Speech recognition needs a connection (or download the offline Japanese pack)."
@@ -77,7 +117,6 @@ class Listener(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
         }
-        isListening = true
         r.startListening(intent)
     }
 
@@ -90,60 +129,92 @@ class Listener(private val context: Context) {
 
     private fun stopInternal() {
         isListening = false
-        recognizer?.let { it.cancel(); it.destroy() }
-        recognizer = null
+        retry?.let { main.removeCallbacks(it) }
+        retry = null
+        val r = recognizer
+        recognizer = null // mark stale first so anything it still delivers is ignored
+        r?.let { it.cancel(); it.destroy() }
     }
 
     fun release() = stopInternal()
 }
 
-/** Japanese text-to-speech via the system TTS engine (Google TTS on Pixel). */
+/**
+ * Japanese text-to-speech via the system TTS engine (Google TTS on Pixel).
+ *
+ * Only the most recent [speak] call's `done` ever fires, and at most once: a newer speak() or stop()
+ * supersedes it. Progress callbacks arrive on a binder thread and are matched by utterance ID, so a
+ * stale utterance finishing (or being flushed) can't trigger the current one's `done`.
+ */
 class Speaker(context: Context) {
-    private var ready = false
-    private var initDone = false
-    private var pending: Pair<String, () -> Unit>? = null
-    private var onDone: (() -> Unit)? = null
-    var rate: Float = 0.85f
+    @Volatile private var ready = false
+    @Volatile private var initDone = false
+    private val lock = Any()
+    private var currentId: String? = null
+    private var currentDone: (() -> Unit)? = null
+    private var pendingText: String? = null
+    @Volatile var rate: Float = 0.85f
 
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         if (status == TextToSpeech.SUCCESS) {
             val r = tts.setLanguage(Locale.JAPAN)
             ready = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
-            pending?.let { (t, d) -> pending = null; speak(t, d) }
-        } else {
-            pending?.let { (_, d) -> pending = null; d() }
         }
-        initDone = true
+        val (id, text) = synchronized(lock) {
+            initDone = true
+            (currentId to pendingText).also { pendingText = null }
+        }
+        if (id != null && text != null) {
+            if (ready) utter(id, text) else finish(id) // engine failed: don't stall the loop
+        }
     }.also { t ->
         t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { onDone?.invoke() }
+            override fun onDone(utteranceId: String?) = finish(utteranceId)
+            override fun onStop(utteranceId: String?, interrupted: Boolean) = finish(utteranceId)
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { onDone?.invoke() }
-            override fun onError(utteranceId: String?, errorCode: Int) { onDone?.invoke() }
+            override fun onError(utteranceId: String?) = finish(utteranceId)
+            override fun onError(utteranceId: String?, errorCode: Int) = finish(utteranceId)
         })
     }
 
     val isReady: Boolean get() = ready
 
-    /** Speaks [text]; [done] fires (on a background thread) when finished or interrupted. */
+    /** Speaks [text]; [done] fires (on any thread) when it finishes or fails, unless superseded by speak()/stop(). */
     fun speak(text: String, done: () -> Unit = {}) {
-        if (!ready) {
-            if (initDone) done() else pending = text to done // engine failed: don't stall the loop
-            return
+        val id = "u" + System.nanoTime()
+        val deferred = synchronized(lock) {
+            currentId = id
+            currentDone = done
+            pendingText = if (initDone) null else text
+            !initDone
         }
-        onDone = done
-        tts.setSpeechRate(rate)
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "u" + System.nanoTime())
+        if (deferred) return
+        if (ready) utter(id, text) else finish(id)
     }
 
+    private fun utter(id: String, text: String) {
+        tts.setSpeechRate(rate)
+        if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) finish(id)
+    }
+
+    private fun finish(utteranceId: String?) {
+        val d = synchronized(lock) {
+            if (utteranceId == null || utteranceId != currentId) return
+            currentId = null
+            currentDone.also { currentDone = null }
+        }
+        d?.invoke()
+    }
+
+    /** Stops speech; the current `done` will not fire. */
     fun stop() {
-        onDone = null
-        tts.stop()
+        synchronized(lock) { currentId = null; currentDone = null; pendingText = null }
+        if (initDone) tts.stop()
     }
 
     fun release() {
-        tts.stop()
+        stop()
         tts.shutdown()
     }
 }
