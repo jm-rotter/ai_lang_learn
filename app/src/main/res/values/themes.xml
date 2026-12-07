@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.Kaiwa" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FFFAF7F2</item>
+    </style>
+</resources>
