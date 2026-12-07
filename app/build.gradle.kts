@@ -39,8 +39,10 @@ android {
 
     buildTypes {
         release {
-            // Off: the Anthropic SDK relies on Jackson reflection; shrinking would need keep rules.
-            isMinifyEnabled = false
+            // R8 shrinks unused code (mostly the icon set); proguard-rules.pro keeps the SDK's reflective parts.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("release")
         }
     }
@@ -54,7 +56,8 @@ android {
         resources {
             excludes += setOf(
                 "META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*",
-                "META-INF/INDEX.LIST", "META-INF/*.kotlin_module", "META-INF/versions/9/previous-compilation-data.bin"
+                "META-INF/INDEX.LIST", "META-INF/*.kotlin_module", "META-INF/versions/9/previous-compilation-data.bin",
+                "META-INF/native-image/**"
             )
         }
     }
