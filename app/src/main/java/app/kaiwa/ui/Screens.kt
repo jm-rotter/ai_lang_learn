@@ -2,6 +2,9 @@ package app.kaiwa.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,13 +23,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -81,13 +85,17 @@ fun HomeScreen(
         },
     ) { pad ->
         LazyColumn(
-            Modifier.fillMaxSize().padding(pad).padding(horizontal = 16.dp),
+            Modifier.fillMaxSize().padding(pad),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (needsKey) item {
                 Card(
                     Modifier.fillMaxWidth().clickable(onClick = onSettings),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Text("Add your Claude API key", fontWeight = FontWeight.Bold)
@@ -95,60 +103,80 @@ fun HomeScreen(
                     }
                 }
             }
+
+            // ---- Mode 1: free talk
+            item { ModeHeader("Free talk", "自由に話す") }
             item {
                 Card(
-                    Modifier.fillMaxWidth().clickable(enabled = !needsKey, onClick = onFreeTalk),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary),
+                    onClick = onFreeTalk,
+                    enabled = !needsKey,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
                 ) {
                     Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Chat, null, tint = MaterialTheme.colorScheme.onPrimary)
-                        Column(Modifier.padding(start = 16.dp)) {
-                            Text(
-                                "Free talk", style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                "Just speak. Open conversation at your level (${settings.level.label}).",
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
+                        Icon(Icons.Default.Mic, null, Modifier.size(36.dp))
+                        Column(Modifier.padding(start = 16.dp).weight(1f)) {
+                            Text("Start talking", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("Open conversation at your level (${settings.level.label}).")
                         }
                     }
                 }
             }
+
+            // ---- Mode 2: vocab practice
             item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Vocab practice", style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
+                    Box(Modifier.weight(1f)) { ModeHeader("Vocab practice", "単語の練習") }
                     TextButton(onClick = onNewList) {
                         Icon(Icons.Default.Add, null); Text("New list")
                     }
                 }
                 Text(
                     "Paste what you learned in class. The tutor steers the conversation so you have to use it.",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (lists.isEmpty()) item {
+                Text(
+                    "No lists yet. Tap “New list” to add one.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
                 )
             }
             items(lists, key = { it.id }) { list ->
-                Card(Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(list.title, fontWeight = FontWeight.SemiBold)
+                Card(onClick = { onPractice(list.id) }, enabled = !needsKey, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                            Text(list.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Text(
                                 "${list.items.size} words" + if (list.grammar.isNotBlank()) " · grammar" else "",
                                 style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        IconButton(onClick = { onEdit(list.id) }) { Icon(Icons.Default.Edit, "Edit") }
-                        Button(onClick = { onPractice(list.id) }, enabled = !needsKey, modifier = Modifier.padding(end = 12.dp)) {
-                            Icon(Icons.Default.PlayArrow, null); Text("Practice")
-                        }
+                        IconButton(onClick = { onEdit(list.id) }) { Icon(Icons.Default.Edit, "Edit ${list.title}") }
                     }
                 }
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
+    }
+}
+
+@Composable
+private fun ModeHeader(title: String, jp: String) {
+    Row(verticalAlignment = Alignment.Bottom) {
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "  $jp", style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -188,7 +216,8 @@ fun EditListScreen(store: Store, listId: String?, onDone: () -> Unit) {
         },
     ) { pad ->
         Column(
-            Modifier.fillMaxSize().padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
+            Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()
+                .verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             OutlinedTextField(title, { title = it }, label = { Text("Title (e.g. Lesson 6 — Weekend)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
@@ -224,14 +253,16 @@ fun EditListScreen(store: Store, listId: String?, onDone: () -> Unit) {
 @Composable
 fun SettingsScreen(store: Store, onBack: () -> Unit) {
     val s by store.settings.collectAsState()
-    var key by remember { mutableStateOf(s.apiKey) }
+    // Local field state so trimming doesn't fight the cursor; persisted on every change, so
+    // leaving via the system back gesture can't lose it.
+    var key by rememberSaveable { mutableStateOf(s.apiKey) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Settings") },
                 navigationIcon = {
-                    IconButton(onClick = { store.updateSettings { it.copy(apiKey = key.trim()) }; onBack() }) {
+                    IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                     }
                 },
@@ -239,12 +270,14 @@ fun SettingsScreen(store: Store, onBack: () -> Unit) {
         },
     ) { pad ->
         Column(
-            Modifier.fillMaxSize().padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
+            Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()
+                .verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Section("Claude API key")
             OutlinedTextField(
-                key, { key = it; store.updateSettings { st -> st.copy(apiKey = it.trim()) } },
+                key,
+                { v -> key = v; store.updateSettings { it.copy(apiKey = v.trim()) } },
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
                 placeholder = { Text("sk-ant-…") },
                 visualTransformation = PasswordVisualTransformation(),

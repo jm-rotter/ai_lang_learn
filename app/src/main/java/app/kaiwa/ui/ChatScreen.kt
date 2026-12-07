@@ -5,34 +5,56 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Mic
@@ -40,14 +62,15 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,14 +83,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -79,10 +106,21 @@ import app.kaiwa.data.Feedback
 import app.kaiwa.data.Line
 import app.kaiwa.data.Settings
 import app.kaiwa.data.Suggestion
+import app.kaiwa.data.VocabList
+import kotlinx.coroutines.launch
 
-private val Good = Color(0xFF2E7D32)
+private val BubbleMaxWidth = 340.dp
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+/** Green "success" colour that stays readable on both light and dark surfaces. */
+@Composable
+private fun goodColor(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() > 0.5f) Color(0xFF2E7D32) else Color(0xFF81C784)
+
+@Composable
+private fun onGoodColor(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() > 0.5f) Color.White else Color(0xFF0B2A0D)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(listId: String?, onBack: () -> Unit) {
     val vm: ChatViewModel = viewModel()
@@ -91,220 +129,453 @@ fun ChatScreen(listId: String?, onBack: () -> Unit) {
     val settings by (context.applicationContext as App).store.settings.collectAsState()
     val listState = rememberLazyListState()
     var typing by rememberSaveable { mutableStateOf(false) }
-    var showVocab by rememberSaveable { mutableStateOf(true) }
+    var draft by rememberSaveable { mutableStateOf("") }
+    var askedMic by rememberSaveable { mutableStateOf(false) }
+    var micDenied by rememberSaveable { mutableStateOf(false) }
+    // True only when the permission dialog was opened by tapping the mic, so we start listening on grant.
+    var listenAfterGrant by remember { mutableStateOf(false) }
 
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) vm.startListening()
-    }
     fun hasMic() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
         PackageManager.PERMISSION_GRANTED
 
-    LaunchedEffect(Unit) { vm.begin(listId) }
-    // Ask for the mic up front so auto-listen works after the first reply.
-    LaunchedEffect(Unit) { if (!hasMic()) permission.launch(Manifest.permission.RECORD_AUDIO) }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { vm.stopAudio() }
-    LaunchedEffect(state.items.size, state.phase) {
-        if (state.items.isNotEmpty()) listState.animateScrollToItem(state.items.size)
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        micDenied = !granted
+        if (granted && listenAfterGrant) vm.startListening()
+        if (!granted) typing = true
+        listenAfterGrant = false
     }
+
+    LaunchedEffect(Unit) { vm.begin(listId) }
+    // Ask for the mic once per chat (not on every recomposition / rotation) so auto-listen
+    // works after the tutor's first reply.
+    LaunchedEffect(Unit) {
+        if (!askedMic && !hasMic()) {
+            askedMic = true
+            permission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { vm.stopAudio() }
 
     fun mic() {
-        if (hasMic()) vm.micTapped() else permission.launch(Manifest.permission.RECORD_AUDIO)
+        typing = false
+        if (hasMic()) vm.micTapped()
+        else { listenAfterGrant = true; permission.launch(Manifest.permission.RECORD_AUDIO) }
     }
 
+    // In typing mode we don't want auto-listen to grab the mic behind the keyboard.
+    LaunchedEffect(typing, state.phase) {
+        if (typing && state.phase == Phase.LISTENING) vm.cancelListening()
+    }
+
+    // ---- auto-scroll: follow new messages unless the user has scrolled up to read ----
+    var follow by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        var dragged = false
+        // Only user drags change "follow"; our own animateScrollToItem calls don't emit drags.
+        launch {
+            listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) dragged = true }
+        }
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling && dragged) {
+                follow = !listState.canScrollForward
+                dragged = false
+            }
+        }
+    }
+    val lastItem = state.items.lastOrNull()
+    LaunchedEffect(state.items.size, state.phase == Phase.THINKING) {
+        if (lastItem is ChatItem.Learner) follow = true // the user just spoke: always show it
+        if (follow && state.items.isNotEmpty()) listState.animateScrollToItem(state.items.size)
+    }
+    val lastId = lastItem?.id
+
     Scaffold(
+        // We handle bottom/IME insets ourselves on the control bar; avoids double padding.
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                title = { Text(state.title, maxLines = 1) },
+                title = { Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-                actions = {
-                    state.vocab?.let { v ->
-                        TextButton(onClick = { showVocab = !showVocab }) {
-                            Text("${state.usedItems.size}/${v.items.size} used")
-                        }
-                    }
-                },
             )
         },
     ) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad).imePadding()) {
-            // Vocab tracker
-            val vocab = state.vocab
-            AnimatedVisibility(vocab != null && showVocab) {
-                if (vocab != null) FlowRow(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    vocab.items.forEachIndexed { i, item ->
-                        val used = i in state.usedItems
-                        Text(
-                            (if (used) "✓ " else "") + item.substringBefore(" -").substringBefore(" –").take(18),
-                            fontSize = 12.sp,
-                            color = if (used) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (used) Good else MaterialTheme.colorScheme.secondaryContainer)
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
-                    }
-                }
-            }
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(pad)
+                .consumeWindowInsets(pad)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+        ) {
+            state.vocab?.let { VocabTracker(it, state.usedItems) }
 
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),
                 state = listState,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(state.items, key = { it.id }) { item ->
+                items(
+                    state.items,
+                    key = { it.id },
+                    contentType = { if (it is ChatItem.Tutor) 0 else 1 },
+                ) { item ->
                     when (item) {
-                        is ChatItem.Tutor -> TutorBubble(item, settings, isLast = item == state.items.last(), vm)
-                        is ChatItem.Learner -> LearnerBubble(item, settings, vm, onTryAgain = { mic() })
+                        is ChatItem.Tutor -> TutorBubble(item, settings, isLast = item.id == lastId, vm)
+                        is ChatItem.Learner -> LearnerBubble(item, settings, vm, onTryAgain = ::mic)
                     }
                 }
-                item {
+                item(key = "footer") {
                     if (state.phase == Phase.THINKING) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(8.dp)) {
                             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("考え中… thinking", style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "考え中…  thinking",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
+                    } else {
+                        Spacer(Modifier.size(1.dp))
                     }
                 }
             }
 
-            // Error banner
             state.error?.let { err ->
                 Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(err, Modifier.weight(1f), color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 13.sp)
+                    Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(err, Modifier.weight(1f), color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium)
                         if (state.retryText != null) TextButton(onClick = vm::retry) { Text("Retry") }
-                        IconButton(onClick = vm::dismissError) { Icon(Icons.Default.Close, "Dismiss") }
+                        IconButton(onClick = vm::dismissError) {
+                            Icon(Icons.Default.Close, "Dismiss", tint = MaterialTheme.colorScheme.onErrorContainer)
+                        }
                     }
                 }
             }
 
-            // Live transcript while listening
-            if (state.phase == Phase.LISTENING) {
+            // Control bar: draws behind the nav bar, pads for nav bar or keyboard (whichever is taller).
+            Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.windowInsetsPadding(
+                        WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
+                    ),
+                ) {
+                    if (typing) {
+                        TypingBar(
+                            text = draft,
+                            onText = { draft = it },
+                            canSend = draft.isNotBlank() && state.phase != Phase.THINKING,
+                            onSend = { vm.sendText(draft); draft = "" },
+                            onVoice = { typing = false },
+                            micDenied = micDenied,
+                        )
+                    } else {
+                        VoiceBar(
+                            state = state,
+                            onMic = ::mic,
+                            onCancel = vm::cancelListening,
+                            onKeyboard = { vm.stopAudio(); typing = true },
+                            onLanguage = { english -> if (english != state.englishMic) vm.toggleMicLanguage() },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- vocab tracker
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VocabTracker(vocab: VocabList, used: Set<Int>) {
+    val total = vocab.items.size
+    if (total == 0) return
+    var expanded by rememberSaveable { mutableStateOf(total <= 8) }
+    val good = goodColor()
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+        Column {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    state.partial.ifEmpty { if (state.englishMic) "Listening (English)…" else "聞いています… speak Japanese" },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    textAlign = TextAlign.Center,
-                    fontSize = 18.sp,
-                    color = if (state.partial.isEmpty()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                    "Target words  ${used.size}/$total",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(12.dp))
+                LinearProgressIndicator(
+                    progress = { used.size / total.toFloat() },
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(4.dp)),
+                    color = good,
+                )
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    if (expanded) "Hide words" else "Show words",
+                    Modifier.padding(start = 8.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-
-            // Controls
-            Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
-                if (typing) {
-                    var text by rememberSaveable { mutableStateOf("") }
-                    Row(Modifier.padding(8.dp).navigationBarsPadding(), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { typing = false }) { Icon(Icons.Default.Mic, "Use voice") }
-                        OutlinedTextField(
-                            text, { text = it }, Modifier.weight(1f),
-                            placeholder = { Text("日本語で… (or English for help)") }, maxLines = 3,
+            AnimatedVisibility(expanded) {
+                FlowRow(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 132.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    vocab.items.forEachIndexed { i, item ->
+                        val isUsed = i in used
+                        Text(
+                            (if (isUsed) "✓ " else "") + item.substringBefore(" -").substringBefore(" –").trim(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (isUsed) onGoodColor() else MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier
+                                .widthIn(max = 200.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isUsed) good else MaterialTheme.colorScheme.secondaryContainer)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
                         )
-                        IconButton(
-                            onClick = { vm.sendText(text); text = "" },
-                            enabled = text.isNotBlank() && state.phase != Phase.THINKING,
-                        ) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
-                    }
-                } else {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 12.dp).navigationBarsPadding(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextButton(onClick = vm::toggleMicLanguage) {
-                            Text(if (state.englishMic) "EN\nhelp" else "日本語", textAlign = TextAlign.Center, fontWeight = FontWeight.Bold)
-                        }
-                        MicButton(state.phase, state.level, onClick = ::mic)
-                        IconButton(onClick = { vm.stopAudio(); typing = true }) { Icon(Icons.Default.Keyboard, "Type instead") }
                     }
                 }
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- controls
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VoiceBar(
+    state: ChatState,
+    onMic: () -> Unit,
+    onCancel: () -> Unit,
+    onKeyboard: () -> Unit,
+    onLanguage: (english: Boolean) -> Unit,
+) {
+    val listening = state.phase == Phase.LISTENING
+    Column(
+        Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // Live transcript / prompt
+        Text(
+            when {
+                listening && state.partial.isNotEmpty() -> state.partial
+                listening -> if (state.englishMic) "Listening… ask in English" else "聞いています… speak Japanese"
+                state.englishMic -> "Ask “How do I say…?” in English"
+                else -> "Reply in Japanese"
+            },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            textAlign = TextAlign.Center,
+            style = if (listening && state.partial.isNotEmpty()) MaterialTheme.typography.titleLarge
+            else MaterialTheme.typography.bodyMedium,
+            color = if (listening && state.partial.isNotEmpty()) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.size(10.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                IconButton(onClick = onKeyboard) { Icon(Icons.Default.Keyboard, "Type instead") }
+            }
+            MicButton(state.phase, state.level, onClick = onMic)
+            Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                if (listening) IconButton(onClick = onCancel) { Icon(Icons.Default.Close, "Cancel listening") }
+            }
+        }
+        Text(
+            when (state.phase) {
+                Phase.IDLE -> "Tap to speak"
+                Phase.LISTENING -> "Tap when done"
+                Phase.THINKING -> "Thinking…"
+                Phase.SPEAKING -> "Tap to answer now"
+            },
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
+        )
+        SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 24.dp)) {
+            SegmentedButton(
+                selected = !state.englishMic,
+                onClick = { onLanguage(false) },
+                shape = SegmentedButtonDefaults.itemShape(0, 2),
+                icon = {},
+                label = { Text("日本語で話す") },
+            )
+            SegmentedButton(
+                selected = state.englishMic,
+                onClick = { onLanguage(true) },
+                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                icon = {},
+                label = { Text("English help") },
+            )
         }
     }
 }
 
 @Composable
 private fun MicButton(phase: Phase, level: Float, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val listening = phase == Phase.LISTENING
+    // SpeechRecognizer RMS is roughly -2..10 dB.
     val pulse by animateFloatAsState(
-        if (phase == Phase.LISTENING) 1f + (level.coerceIn(0f, 10f) / 40f) else 1f, label = "pulse",
+        if (listening) 1f + (level.coerceIn(0f, 10f) / 10f) * 0.3f else 1f, label = "pulse",
     )
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        FilledIconButton(
-            onClick = onClick,
-            enabled = phase != Phase.THINKING,
-            modifier = Modifier.size(76.dp).scale(pulse),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = if (phase == Phase.LISTENING) Color(0xFFD32F2F) else MaterialTheme.colorScheme.primary,
-            ),
-        ) {
-            Icon(
-                when (phase) {
-                    Phase.LISTENING -> Icons.Default.Stop
-                    Phase.SPEAKING -> Icons.AutoMirrored.Filled.VolumeUp
-                    else -> Icons.Default.Mic
-                },
-                null, Modifier.size(36.dp),
+    val breathe = rememberInfiniteTransition(label = "breathe")
+    val speakingRing by breathe.animateFloat(
+        1f, 1.15f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "speak",
+    )
+    val container by animateColorAsState(
+        when (phase) {
+            Phase.LISTENING -> scheme.error
+            Phase.THINKING -> scheme.surfaceVariant
+            Phase.SPEAKING -> scheme.secondary
+            Phase.IDLE -> scheme.primary
+        },
+        label = "micColor",
+    )
+    val content = when (phase) {
+        Phase.LISTENING -> scheme.onError
+        Phase.THINKING -> scheme.onSurfaceVariant
+        Phase.SPEAKING -> scheme.onSecondary
+        Phase.IDLE -> scheme.onPrimary
+    }
+    Box(Modifier.size(120.dp), contentAlignment = Alignment.Center) {
+        // Halo: follows voice level while listening, gently breathes while the tutor speaks.
+        val halo = when (phase) {
+            Phase.LISTENING -> pulse
+            Phase.SPEAKING -> speakingRing
+            else -> 0f
+        }
+        if (halo > 0f) {
+            Box(
+                Modifier.size(88.dp).scale(halo * 1.1f).clip(CircleShape)
+                    .background(container.copy(alpha = 0.25f)),
             )
         }
+        Surface(
+            onClick = onClick,
+            enabled = phase != Phase.THINKING,
+            shape = CircleShape,
+            color = container,
+            contentColor = content,
+            shadowElevation = 4.dp,
+            modifier = Modifier.size(88.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                when (phase) {
+                    Phase.THINKING -> CircularProgressIndicator(Modifier.size(36.dp), color = content, strokeWidth = 3.dp)
+                    Phase.LISTENING -> Icon(Icons.Default.Stop, "Stop and send", Modifier.size(40.dp))
+                    Phase.SPEAKING -> Icon(Icons.AutoMirrored.Filled.VolumeUp, "Tutor speaking; tap to answer", Modifier.size(40.dp))
+                    Phase.IDLE -> Icon(Icons.Default.Mic, "Speak", Modifier.size(40.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TypingBar(
+    text: String,
+    onText: (String) -> Unit,
+    canSend: Boolean,
+    onSend: () -> Unit,
+    onVoice: () -> Unit,
+    micDenied: Boolean,
+) {
+    Column(Modifier.padding(8.dp)) {
+        if (micDenied) {
+            Text(
+                "Microphone permission is off — you can type, or allow it in system settings.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onVoice) { Icon(Icons.Default.Mic, "Use voice") }
+            OutlinedTextField(
+                text, onText, Modifier.weight(1f),
+                placeholder = { Text("日本語で… (or English for help)") },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp),
+                maxLines = 4,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
+            )
+            IconButton(onClick = onSend, enabled = canSend) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- bubbles
+
+@Composable
+private fun Scripts(line: Line, settings: Settings, revealEnglish: Boolean, color: Color) {
+    Text(line.kanji, fontSize = 22.sp, lineHeight = 32.sp, color = color)
+    if (settings.showKana && line.kana.isNotBlank() && line.kana != line.kanji) {
+        Text(line.kana, fontSize = 15.sp, lineHeight = 21.sp, color = color.copy(alpha = 0.75f), modifier = Modifier.padding(top = 2.dp))
+    }
+    if (settings.showRomaji && line.romaji.isNotBlank()) {
+        Text(line.romaji, fontSize = 14.sp, lineHeight = 19.sp, color = color.copy(alpha = 0.65f))
+    }
+    if ((settings.showEnglish || revealEnglish) && line.english.isNotBlank()) {
         Text(
-            when (phase) {
-                Phase.IDLE -> "Tap to speak"
-                Phase.LISTENING -> "Tap when done"
-                Phase.THINKING -> "…"
-                Phase.SPEAKING -> "Tap to interrupt"
-            },
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(top = 4.dp),
+            line.english, fontSize = 14.sp, lineHeight = 19.sp, color = color.copy(alpha = 0.75f),
+            fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 4.dp),
         )
     }
 }
 
 @Composable
-private fun Scripts(line: Line, settings: Settings, revealEnglish: Boolean, bigColor: Color) {
-    Text(line.kanji, fontSize = 20.sp, color = bigColor, lineHeight = 28.sp)
-    if (settings.showKana && line.kana.isNotBlank() && line.kana != line.kanji) {
-        Text(line.kana, fontSize = 14.sp, color = bigColor.copy(alpha = 0.8f))
-    }
-    if (settings.showRomaji && line.romaji.isNotBlank()) {
-        Text(line.romaji, fontSize = 13.sp, color = bigColor.copy(alpha = 0.7f), fontWeight = FontWeight.Light)
-    }
-    if ((settings.showEnglish || revealEnglish) && line.english.isNotBlank()) {
-        Text(line.english, fontSize = 13.sp, color = bigColor.copy(alpha = 0.7f), modifier = Modifier.padding(top = 2.dp))
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
 private fun TutorBubble(item: ChatItem.Tutor, settings: Settings, isLast: Boolean, vm: ChatViewModel) {
-    var reveal by remember { mutableStateOf(false) }
-    var hints by remember { mutableStateOf(false) }
+    var reveal by rememberSaveable { mutableStateOf(false) }
+    var hints by rememberSaveable { mutableStateOf(false) }
+    val fg = MaterialTheme.colorScheme.onSecondaryContainer
     Column(Modifier.fillMaxWidth()) {
         Surface(
-            shape = RoundedCornerShape(4.dp, 18.dp, 18.dp, 18.dp),
+            shape = RoundedCornerShape(4.dp, 20.dp, 20.dp, 20.dp),
             color = MaterialTheme.colorScheme.secondaryContainer,
-            modifier = Modifier.widthIn(max = 330.dp).clickable { reveal = !reveal },
+            modifier = Modifier.widthIn(max = BubbleMaxWidth).clickable { reveal = !reveal },
         ) {
-            Row(Modifier.padding(12.dp)) {
+            Row(Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)) {
                 Column(Modifier.weight(1f, fill = false)) {
-                    Scripts(item.line, settings, reveal, MaterialTheme.colorScheme.onSecondaryContainer)
+                    Scripts(item.line, settings, reveal, fg)
+                    if (!settings.showEnglish && !reveal && item.line.english.isNotBlank()) {
+                        Text(
+                            "tap for English", style = MaterialTheme.typography.labelSmall,
+                            color = fg.copy(alpha = 0.5f), modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
                 }
-                IconButton(onClick = { vm.play(item.line.kanji) }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.VolumeUp, "Play", Modifier.size(20.dp))
+                IconButton(onClick = { vm.play(item.line.kanji) }, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.VolumeUp, "Play again", Modifier.size(22.dp), tint = fg)
                 }
             }
         }
         if (isLast && item.suggestions.isNotEmpty()) {
             if (!hints) {
                 TextButton(onClick = { hints = true }) {
-                    Icon(Icons.Default.Lightbulb, null, Modifier.size(16.dp)); Text(" Stuck? Show ideas")
+                    Icon(Icons.Default.Lightbulb, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Stuck? Show ideas")
                 }
             } else {
-                Column(Modifier.padding(top = 6.dp, start = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.padding(top = 6.dp, start = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     item.suggestions.forEach { s -> SuggestionRow(s, vm) }
                 }
             }
@@ -316,64 +587,81 @@ private fun TutorBubble(item: ChatItem.Tutor, settings: Settings, isLast: Boolea
 private fun SuggestionRow(s: Suggestion, vm: ChatViewModel) {
     AssistChip(
         onClick = { vm.play(s.japanese) },
+        modifier = Modifier.widthIn(max = BubbleMaxWidth),
         label = {
-            Column(Modifier.padding(vertical = 4.dp)) {
-                Text(s.japanese, fontSize = 15.sp)
-                Text("${s.romaji} — ${s.english}", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+            Column(Modifier.padding(vertical = 6.dp)) {
+                Text(s.japanese, fontSize = 17.sp, lineHeight = 24.sp)
+                val sub = listOf(s.romaji, s.english).filter { it.isNotBlank() }.joinToString(" — ")
+                if (sub.isNotEmpty()) {
+                    Text(sub, fontSize = 13.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         },
-        leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, null, Modifier.size(16.dp)) },
+        leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, "Listen", Modifier.size(18.dp)) },
     )
 }
 
 @Composable
 private fun LearnerBubble(item: ChatItem.Learner, settings: Settings, vm: ChatViewModel, onTryAgain: () -> Unit) {
-    var reveal by remember { mutableStateOf(false) }
-    val fb = item.feedback
+    var reveal by rememberSaveable { mutableStateOf(false) }
+    val fg = MaterialTheme.colorScheme.onPrimaryContainer
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Surface(
-            shape = RoundedCornerShape(18.dp, 4.dp, 18.dp, 18.dp),
+            shape = RoundedCornerShape(20.dp, 4.dp, 20.dp, 20.dp),
             color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.widthIn(max = 330.dp).clickable { reveal = !reveal },
+            modifier = Modifier.widthIn(max = BubbleMaxWidth).clickable { reveal = !reveal },
         ) {
-            Column(Modifier.padding(12.dp)) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                 val line = item.line
                 if (line == null || line.kanji.isBlank()) {
-                    Text(item.raw, fontSize = 20.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                    if (line == null) LinearProgressIndicator(Modifier.width(60.dp).padding(top = 4.dp))
+                    Text(item.raw, fontSize = 22.sp, lineHeight = 32.sp, color = fg)
+                    if (line == null) {
+                        LinearProgressIndicator(Modifier.width(60.dp).padding(top = 6.dp), color = fg.copy(alpha = 0.6f))
+                    }
                 } else {
-                    Scripts(line, settings, reveal, MaterialTheme.colorScheme.onPrimaryContainer)
+                    Scripts(line, settings, reveal, fg)
                 }
             }
         }
-        if (fb != null) FeedbackCard(fb, vm, onTryAgain)
+        item.feedback?.let { FeedbackCard(it, vm, onTryAgain) }
     }
 }
 
 @Composable
 private fun FeedbackCard(fb: Feedback, vm: ChatViewModel, onTryAgain: () -> Unit) {
     if (fb.ok) {
-        if (fb.note.isNotBlank()) Text("✓ ${fb.note}", color = Good, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp, end = 4.dp))
+        if (fb.note.isNotBlank()) {
+            Text(
+                "✓ ${fb.note}", color = goodColor(), style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.widthIn(max = BubbleMaxWidth).padding(top = 4.dp, end = 4.dp),
+                textAlign = TextAlign.End,
+            )
+        }
         return
     }
     if (fb.better_japanese.isBlank()) return
+    val fg = MaterialTheme.colorScheme.onTertiaryContainer
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = Color(0xFFFFF3E0),
-        modifier = Modifier.padding(top = 4.dp).widthIn(max = 330.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        modifier = Modifier.padding(top = 6.dp).widthIn(max = BubbleMaxWidth),
     ) {
-        Column(Modifier.padding(10.dp)) {
-            Text("Better:", fontSize = 11.sp, color = Color(0xFFE65100), fontWeight = FontWeight.Bold)
-            Text(fb.better_japanese, fontSize = 17.sp, color = Color(0xFF3E2723))
-            if (fb.better_kana.isNotBlank() && fb.better_kana != fb.better_japanese) Text(fb.better_kana, fontSize = 13.sp, color = Color(0xFF5D4037))
-            if (fb.better_romaji.isNotBlank()) Text(fb.better_romaji, fontSize = 12.sp, color = Color(0xFF6D4C41))
-            if (fb.note.isNotBlank()) Text(fb.note, fontSize = 12.sp, color = Color(0xFF4E342E), modifier = Modifier.padding(top = 4.dp))
+        Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp)) {
+            Text("More natural:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.Bold)
+            Text(fb.better_japanese, fontSize = 20.sp, lineHeight = 28.sp, color = fg, modifier = Modifier.padding(top = 2.dp))
+            if (fb.better_kana.isNotBlank() && fb.better_kana != fb.better_japanese) {
+                Text(fb.better_kana, fontSize = 15.sp, lineHeight = 21.sp, color = fg.copy(alpha = 0.75f))
+            }
+            if (fb.better_romaji.isNotBlank()) Text(fb.better_romaji, fontSize = 14.sp, lineHeight = 19.sp, color = fg.copy(alpha = 0.65f))
+            if (fb.note.isNotBlank()) {
+                Text(fb.note, style = MaterialTheme.typography.bodyMedium, color = fg, modifier = Modifier.padding(top = 6.dp))
+            }
             Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = { vm.play(fb.better_japanese) }) {
-                    Icon(Icons.AutoMirrored.Filled.VolumeUp, null, Modifier.size(16.dp)); Text(" Listen")
+                    Icon(Icons.AutoMirrored.Filled.VolumeUp, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Listen")
                 }
                 TextButton(onClick = onTryAgain) {
-                    Icon(Icons.Default.Mic, null, Modifier.size(16.dp)); Text(" Say it")
+                    Icon(Icons.Default.Mic, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Say it")
                 }
             }
         }
