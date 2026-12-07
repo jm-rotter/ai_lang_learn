@@ -1,6 +1,9 @@
 package app.kaiwa.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.kaiwa.App
@@ -63,6 +66,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var autoListenJob: Job? = null
     /** Set when the user stops audio (or leaves the screen) mid-request: don't open the mic after that reply. */
     private var suppressAutoListen = false
+    /** Screen is in keyboard mode: replies are spoken but the mic doesn't auto-open. */
+    private var typing = false
+    /** App is in the background: don't speak or listen. */
+    private var paused = false
 
     private val _state = MutableStateFlow(ChatState())
     val state: StateFlow<ChatState> = _state
@@ -91,7 +98,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun toggleMicLanguage() = _state.update { it.copy(englishMic = !it.englishMic) }
+    fun toggleMicLanguage() {
+        _state.update { it.copy(englishMic = !it.englishMic) }
+        // Restart the recognizer in the new language if it's running.
+        if (_state.value.phase == Phase.LISTENING) startListening()
+    }
+
+    fun setTyping(value: Boolean) {
+        typing = value
+        if (value) {
+            autoListenJob?.cancel()
+            if (_state.value.phase == Phase.LISTENING) cancelListening()
+        }
+    }
+
+    fun onPause() {
+        paused = true
+        stopAudio()
+    }
+
+    fun onResume() {
+        paused = false
+    }
+
+    private fun hasMicPermission() = ContextCompat.checkSelfPermission(
+        getApplication(), Manifest.permission.RECORD_AUDIO,
+    ) == PackageManager.PERMISSION_GRANTED
 
     fun cancelListening() {
         listener.cancel()
@@ -110,13 +142,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         speaker.stop()
         _state.update { it.copy(phase = Phase.LISTENING, partial = "", error = null, level = 0f) }
-        val lang = if (_state.value.englishMic) "en-US" else "ja-JP"
+        val english = _state.value.englishMic
+        val lang = if (english) "en-US" else "ja-JP"
         listener.start(lang, object : Listener.Callbacks {
             override fun onPartial(text: String) = _state.update { it.copy(partial = text) }
-            override fun onLevel(rms: Float) = _state.update { it.copy(level = rms) }
+            override fun onLevel(rms: Float) {
+                // Only redraw for noticeable changes.
+                if (kotlin.math.abs(rms - _state.value.level) > 0.5f) _state.update { it.copy(level = rms) }
+            }
             override fun onFinal(text: String) {
                 _state.update { it.copy(partial = "") }
-                sendText(text)
+                sendText(text, viaEnglishMic = english)
             }
             override fun onError(message: String?) = _state.update {
                 if (it.phase == Phase.LISTENING) it.copy(phase = Phase.IDLE, partial = "", error = message)
@@ -127,7 +163,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- conversation ----
 
-    fun sendText(text: String) {
+    /** [viaEnglishMic]: the learner used the English "how do I say…" mic; we tell the tutor so. */
+    fun sendText(text: String, viaEnglishMic: Boolean = false) {
         val t = text.trim()
         if (t.isEmpty() || _state.value.phase == Phase.THINKING) return
         autoListenJob?.cancel()
@@ -135,7 +172,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         speaker.stop()
         val item = ChatItem.Learner(nextId++, t)
         _state.update { it.copy(items = it.items + item, partial = "") }
-        request(t, item.id)
+        request(if (viaEnglishMic) "$ENGLISH_MIC_TAG $t" else t, item.id)
     }
 
     fun retry() {
@@ -181,6 +218,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 usedItems = st.usedItems + turn.target_items_used.map { it - 1 }.filter { it in 0 until count },
             )
         }
+        if (paused) { _state.update { it.copy(phase = Phase.IDLE) }; return }
         speakThenListen(turn.reply.kanji)
     }
 
@@ -192,7 +230,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         speaker.speak(text) {
             viewModelScope.launch(Dispatchers.Main) {
                 if (_state.value.phase != Phase.SPEAKING) return@launch
-                if (!store.settings.value.autoListen || suppressAutoListen) {
+                if (!store.settings.value.autoListen || suppressAutoListen || typing || paused || !hasMicPermission()) {
                     _state.update { it.copy(phase = Phase.IDLE) }
                     return@launch
                 }
@@ -200,7 +238,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 autoListenJob?.cancel()
                 autoListenJob = launch {
                     delay(AUTO_LISTEN_DELAY_MS)
-                    if (_state.value.phase == Phase.SPEAKING) startListening()
+                    if (_state.value.phase == Phase.SPEAKING && !typing && !paused) startListening()
                 }
             }
         }
@@ -239,5 +277,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val AUTO_LISTEN_DELAY_MS = 300L
+        const val ENGLISH_MIC_TAG = "[Learner used the English mic]"
     }
 }

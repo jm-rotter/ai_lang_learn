@@ -123,7 +123,7 @@ class TutorSession(
                 "reply" to line(),
                 "suggestions" to mapOf(
                     "type" to "array",
-                    "items" to obj("japanese" to str(), "romaji" to str(), "english" to str()),
+                    "items" to obj("japanese" to str(), "kana" to str(), "romaji" to str(), "english" to str()),
                 ),
                 "target_items_used" to mapOf("type" to "array", "items" to mapOf("type" to "integer")),
             )
@@ -146,7 +146,7 @@ class TutorSession(
                 - Recognizer artifacts are not the learner's mistakes, so leave them out of your corrections: kanji the learner may not know, missing or odd punctuation, a question without ？, wrong homophones (橋/箸, 雨/飴), words split or merged oddly, a dropped particle, a long vowel or small っ heard wrong (おばさん for おばあさん, きて for きって). If a pronunciation slip seems to have changed the meaning, you may mention it as a short pronunciation tip in the note without treating it as an error.
                 - Wrong particles and wrong conjugations that do appear in the transcript are probably real, because the recognizer tends to smooth speech toward correct Japanese, not away from it. Those are worth correcting.
                 - When stuck, the learner can switch the mic to English (or type), so some messages are English or a mix of English and Japanese. English spoken into the Japanese recognizer often comes out as katakana nonsense (ハウドゥーアイセイ…); treat that as English too.
-                - Messages in [square brackets] come from the app, not the learner.
+                - Messages in [square brackets] come from the app, not the learner. One exception: a message starting with "[Learner used the English mic]" is the learner's own message, spoken into the English recognizer, so it is a request for help in English.
 
                 ## Your reply (`reply`)
                 - Keep it short so it is easy to hear and parse: usually a brief reaction plus one question, within the learner's level. Use polite です/ます form unless the learner switches to casual speech.

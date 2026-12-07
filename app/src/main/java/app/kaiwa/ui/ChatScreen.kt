@@ -154,18 +154,17 @@ fun ChatScreen(listId: String?, onBack: () -> Unit) {
             permission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { vm.stopAudio() }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { vm.onPause() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.onResume() }
+    LaunchedEffect(typing) { vm.setTyping(typing) }
 
     fun mic() {
         typing = false
+        vm.setTyping(false)
         if (hasMic()) vm.micTapped()
         else { listenAfterGrant = true; permission.launch(Manifest.permission.RECORD_AUDIO) }
     }
 
-    // In typing mode we don't want auto-listen to grab the mic behind the keyboard.
-    LaunchedEffect(typing, state.phase) {
-        if (typing && state.phase == Phase.LISTENING) vm.cancelListening()
-    }
 
     // ---- auto-scroll: follow new messages unless the user has scrolled up to read ----
     var follow by remember { mutableStateOf(true) }
@@ -415,14 +414,14 @@ private fun VoiceBar(
                 onClick = { onLanguage(false) },
                 shape = SegmentedButtonDefaults.itemShape(0, 2),
                 icon = {},
-                label = { Text("日本語で話す") },
+                label = { Text("日本語", maxLines = 1) },
             )
             SegmentedButton(
                 selected = state.englishMic,
                 onClick = { onLanguage(true) },
                 shape = SegmentedButtonDefaults.itemShape(1, 2),
                 icon = {},
-                label = { Text("English help") },
+                label = { Text("English help", maxLines = 1) },
             )
         }
     }
@@ -591,6 +590,9 @@ private fun SuggestionRow(s: Suggestion, vm: ChatViewModel) {
         label = {
             Column(Modifier.padding(vertical = 6.dp)) {
                 Text(s.japanese, fontSize = 17.sp, lineHeight = 24.sp)
+                if (s.kana.isNotBlank() && s.kana != s.japanese) {
+                    Text(s.kana, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 val sub = listOf(s.romaji, s.english).filter { it.isNotBlank() }.joinToString(" — ")
                 if (sub.isNotEmpty()) {
                     Text(sub, fontSize = 13.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

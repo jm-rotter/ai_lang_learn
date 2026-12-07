@@ -78,6 +78,7 @@ data class Feedback(
 @Serializable
 data class Suggestion(
     val japanese: String = "",
+    val kana: String = "",
     val romaji: String = "",
     val english: String = "",
 )
