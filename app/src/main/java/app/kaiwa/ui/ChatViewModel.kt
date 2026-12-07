@@ -13,7 +13,10 @@ import app.kaiwa.data.TutorTurn
 import app.kaiwa.data.VocabList
 import app.kaiwa.speech.Listener
 import app.kaiwa.speech.Speaker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -55,6 +58,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val speaker = Speaker(app)
     private var session: TutorSession? = null
     private var nextId = 0L
+    private var requestJob: Job? = null
+    /** The short post-TTS pause before auto-listen; cancelled by any user action. */
+    private var autoListenJob: Job? = null
+    /** Set when the user stops audio (or leaves the screen) mid-request: don't open the mic after that reply. */
+    private var suppressAutoListen = false
 
     private val _state = MutableStateFlow(ChatState())
     val state: StateFlow<ChatState> = _state
@@ -87,12 +95,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelListening() {
         listener.cancel()
-        _state.update { it.copy(phase = Phase.IDLE, partial = "") }
+        if (_state.value.phase == Phase.LISTENING) _state.update { it.copy(phase = Phase.IDLE, partial = "") }
     }
 
     fun startListening() {
+        autoListenJob?.cancel()
+        // Never listen while a request is in flight (e.g. permission granted during the opening turn):
+        // a transcript would start a second, concurrent request.
+        if (_state.value.phase == Phase.THINKING) return
         if (!listener.available) {
-            _state.update { it.copy(error = "No speech recognizer available on this device.") }
+            speaker.stop()
+            _state.update { it.copy(phase = Phase.IDLE, error = "No speech recognizer available on this device.") }
             return
         }
         speaker.stop()
@@ -105,8 +118,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(partial = "") }
                 sendText(text)
             }
-            override fun onError(message: String?) =
-                _state.update { it.copy(phase = Phase.IDLE, partial = "", error = message) }
+            override fun onError(message: String?) = _state.update {
+                if (it.phase == Phase.LISTENING) it.copy(phase = Phase.IDLE, partial = "", error = message)
+                else it.copy(error = message ?: it.error)
+            }
         })
     }
 
@@ -115,26 +130,35 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun sendText(text: String) {
         val t = text.trim()
         if (t.isEmpty() || _state.value.phase == Phase.THINKING) return
+        autoListenJob?.cancel()
         listener.cancel()
         speaker.stop()
         val item = ChatItem.Learner(nextId++, t)
-        _state.update { it.copy(items = it.items + item) }
+        _state.update { it.copy(items = it.items + item, partial = "") }
         request(t, item.id)
     }
 
     fun retry() {
         val text = _state.value.retryText ?: return
+        if (_state.value.phase == Phase.THINKING) return
+        autoListenJob?.cancel()
+        listener.cancel()
+        speaker.stop()
         val pendingId = _state.value.items.lastOrNull { it is ChatItem.Learner && it.line == null }?.id
         request(text, pendingId)
     }
 
     private fun request(text: String, learnerItemId: Long? = null) {
         val s = session ?: return
-        _state.update { it.copy(phase = Phase.THINKING, error = null, retryText = null) }
-        viewModelScope.launch {
+        if (requestJob?.isActive == true) return
+        suppressAutoListen = false
+        _state.update { it.copy(phase = Phase.THINKING, partial = "", error = null, retryText = null) }
+        requestJob = viewModelScope.launch {
             try {
                 val turn = if (text.isEmpty()) s.start() else s.send(text)
                 applyTurn(turn, learnerItemId)
+            } catch (e: CancellationException) {
+                throw e // ViewModel cleared: don't touch state
             } catch (e: TutorException) {
                 _state.update { it.copy(phase = Phase.IDLE, error = e.message, retryText = text) }
             } catch (e: Exception) {
@@ -164,11 +188,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (text.isBlank()) { _state.update { it.copy(phase = Phase.IDLE) }; return }
         _state.update { it.copy(phase = Phase.SPEAKING) }
         speaker.rate = store.settings.value.speechRate
+        // Speaker only fires done for this exact utterance (not if a replay or stop() superseded it).
         speaker.speak(text) {
             viewModelScope.launch(Dispatchers.Main) {
                 if (_state.value.phase != Phase.SPEAKING) return@launch
-                if (store.settings.value.autoListen) startListening()
-                else _state.update { it.copy(phase = Phase.IDLE) }
+                if (!store.settings.value.autoListen || suppressAutoListen) {
+                    _state.update { it.copy(phase = Phase.IDLE) }
+                    return@launch
+                }
+                // Let the speaker's tail die out so the recognizer doesn't hear the phone itself.
+                autoListenJob?.cancel()
+                autoListenJob = launch {
+                    delay(AUTO_LISTEN_DELAY_MS)
+                    if (_state.value.phase == Phase.SPEAKING) startListening()
+                }
             }
         }
     }
@@ -176,10 +209,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Replay any Japanese text (bubble tap, correction, suggestion). Doesn't trigger auto-listen. */
     fun play(text: String) {
         if (text.isBlank()) return
-        if (_state.value.phase == Phase.LISTENING) listener.cancel()
-        if (_state.value.phase == Phase.THINKING) { speaker.rate = settings.speechRate; speaker.speak(text); return }
-        _state.update { it.copy(phase = Phase.SPEAKING, partial = "") }
+        autoListenJob?.cancel()
         speaker.rate = store.settings.value.speechRate
+        if (_state.value.phase == Phase.THINKING) { speaker.speak(text); return }
+        listener.cancel()
+        _state.update { it.copy(phase = Phase.SPEAKING, partial = "") }
         speaker.speak(text) {
             viewModelScope.launch(Dispatchers.Main) {
                 if (_state.value.phase == Phase.SPEAKING) _state.update { it.copy(phase = Phase.IDLE) }
@@ -188,15 +222,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stopAudio() {
+        autoListenJob?.cancel()
         speaker.stop()
         listener.cancel()
-        if (_state.value.phase != Phase.THINKING) _state.update { it.copy(phase = Phase.IDLE, partial = "") }
+        if (_state.value.phase == Phase.THINKING) suppressAutoListen = true
+        else _state.update { it.copy(phase = Phase.IDLE, partial = "") }
     }
 
     fun dismissError() = _state.update { it.copy(error = null) }
 
     override fun onCleared() {
+        autoListenJob?.cancel()
         listener.release()
         speaker.release()
+    }
+
+    private companion object {
+        const val AUTO_LISTEN_DELAY_MS = 300L
     }
 }
