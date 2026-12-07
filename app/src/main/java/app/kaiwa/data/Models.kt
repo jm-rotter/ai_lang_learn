@@ -15,17 +15,24 @@ data class VocabList(
 enum class Level(val label: String, val promptDescription: String) {
     BEGINNER(
         "Beginner",
-        "absolute beginner (first semester, Genki I lessons 1-6 level). Use very short, simple sentences, " +
-            "basic です/ます forms, common vocabulary only, and mostly hiragana-friendly words."
+        "beginner, first-year university Japanese (Genki I, lessons 1–12; JLPT N5). They know です/ます " +
+            "sentences in present and past, basic particles, い/な adjectives, て-form (requests, ている, " +
+            "permission), short forms, 〜たい, 〜たり, comparisons and 〜んです, but may be early in the book. " +
+            "Speak in short です/ます sentences with Genki I vocabulary. Start with the simplest patterns and " +
+            "use later ones only once the learner shows they know them. Avoid keigo, passive, causative, " +
+            "conditionals and long compound sentences."
     ),
     ELEMENTARY(
         "Elementary",
-        "elementary (roughly Genki I–II / JLPT N5–N4). Use short sentences with te-form, past tense, " +
-            "〜たい, 〜ている, simple connectors; everyday vocabulary."
+        "elementary, second-year level (Genki II, lessons 13–23; JLPT N4). They know everything in Genki I " +
+            "plus potential form, 〜ば and 〜たら, 〜そうです, 〜てしまう, 〜ようにする, giving and receiving " +
+            "verbs, and basic passive, causative and honorific forms. Speak in short, clear sentences with " +
+            "everyday vocabulary; occasionally join two clauses with から, けど or て."
     ),
     INTERMEDIATE(
         "Intermediate",
-        "intermediate (JLPT N3-ish). Natural everyday Japanese with varied grammar, still clear and not too long."
+        "intermediate (JLPT N3). Speak natural everyday Japanese with varied grammar and some casual " +
+            "expressions, still clear and only a sentence or two at a time."
     ),
 }
 
