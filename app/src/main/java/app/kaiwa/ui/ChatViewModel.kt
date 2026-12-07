@@ -8,7 +8,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.kaiwa.App
 import app.kaiwa.ai.TutorException
-import app.kaiwa.ai.TutorSession
+import app.kaiwa.ai.LocalTutorSession
+import app.kaiwa.ai.Reading
 import app.kaiwa.data.Feedback
 import app.kaiwa.data.Line
 import app.kaiwa.data.Suggestion
@@ -28,7 +29,14 @@ import kotlinx.coroutines.launch
 sealed interface ChatItem {
     val id: Long
 
-    data class Tutor(override val id: Long, val line: Line, val suggestions: List<Suggestion>) : ChatItem
+    /** [explanation] / [suggestions] are fetched on demand from the model; [busy] while one is loading. */
+    data class Tutor(
+        override val id: Long,
+        val line: Line,
+        val suggestions: List<Suggestion> = emptyList(),
+        val explanation: String? = null,
+        val busy: Boolean = false,
+    ) : ChatItem
 
     /** [raw] is what the recognizer heard; [line]/[feedback] arrive once the tutor has analysed it. */
     data class Learner(
@@ -59,7 +67,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val store = (app as App).store
     private val listener = Listener(app)
     private val speaker = Speaker(app)
-    private var session: TutorSession? = null
+    private var session: LocalTutorSession? = null
     private var nextId = 0L
     private var requestJob: Job? = null
     /** The short post-TTS pause before auto-listen; cancelled by any user action. */
@@ -82,7 +90,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val s = store.settings.value
         val vocab = listId?.let { store.list(it) }
         speaker.rate = s.speechRate
-        session = TutorSession(s.apiKey.trim(), s.model, s.level, vocab)
+        session = LocalTutorSession((getApplication<Application>() as App).llm, s.level, vocab, s.useGpu)
+        // Load the kana/romaji dictionary now so the first reply doesn't wait for it.
+        viewModelScope.launch(Dispatchers.Default) { Reading.warmUp() }
         _state.value = ChatState(title = vocab?.title ?: "Free talk", vocab = vocab)
         request("")
     }
@@ -134,7 +144,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         autoListenJob?.cancel()
         // Never listen while a request is in flight (e.g. permission granted during the opening turn):
         // a transcript would start a second, concurrent request.
-        if (_state.value.phase == Phase.THINKING) return
+        val job = requestJob
+        if (job?.isActive == true) {
+            // The tutor is still working on its last answer: open the mic as soon as it's done.
+            _state.update { it.copy(phase = Phase.THINKING, partial = "") }
+            autoListenJob = viewModelScope.launch {
+                job.join()
+                if (_state.value.phase == Phase.THINKING && !typing && !paused) startListening()
+                else if (_state.value.phase == Phase.THINKING) _state.update { it.copy(phase = Phase.IDLE) }
+            }
+            return
+        }
         if (!listener.available) {
             speaker.stop()
             _state.update { it.copy(phase = Phase.IDLE, error = "No speech recognizer available on this device.") }
@@ -191,9 +211,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         suppressAutoListen = false
         _state.update { it.copy(phase = Phase.THINKING, partial = "", error = null, retryText = null) }
         requestJob = viewModelScope.launch {
+            // The reply bubble appears (and is spoken) as soon as its text is complete, while the
+            // correction and translation are still being generated.
+            var tutorId: Long? = null
+            val onReply = { line: Line ->
+                viewModelScope.launch(Dispatchers.Main) {
+                    if (tutorId == null) {
+                        val id = nextId++
+                        tutorId = id
+                        _state.update { it.copy(items = it.items + ChatItem.Tutor(id, line)) }
+                        if (paused) _state.update { it.copy(phase = Phase.IDLE) } else speakThenListen(line.kanji)
+                    }
+                }
+                Unit
+            }
             try {
-                val turn = if (text.isEmpty()) s.start() else s.send(text)
-                applyTurn(turn, learnerItemId)
+                val turn = if (text.isEmpty()) s.start(onReply) else s.send(text, onReply)
+                applyTurn(turn, learnerItemId, tutorId)
             } catch (e: CancellationException) {
                 throw e // ViewModel cleared: don't touch state
             } catch (e: TutorException) {
@@ -206,20 +240,69 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun applyTurn(turn: TutorTurn, learnerItemId: Long?) {
+    private fun applyTurn(turn: TutorTurn, learnerItemId: Long?, earlyTutorId: Long?) {
+        // The streamed reply may not have been posted yet if the model skipped ahead: add it now.
+        val tutorId = earlyTutorId ?: nextId++
         _state.update { st ->
-            val items = st.items.map {
+            val base = st.items.map {
                 if (it is ChatItem.Learner && it.id == learnerItemId) it.copy(line = turn.you, feedback = turn.feedback)
+                else if (it is ChatItem.Tutor && it.id == tutorId) it.copy(line = turn.reply)
                 else it
-            } + ChatItem.Tutor(nextId++, turn.reply, turn.suggestions)
+            }
+            val items = if (earlyTutorId == null) base + ChatItem.Tutor(tutorId, turn.reply) else base
             val count = st.vocab?.items?.size ?: 0
             st.copy(
                 items = items,
                 usedItems = st.usedItems + turn.target_items_used.map { it - 1 }.filter { it in 0 until count },
             )
         }
+        if (earlyTutorId != null) return // already speaking / spoken
         if (paused) { _state.update { it.copy(phase = Phase.IDLE) }; return }
         speakThenListen(turn.reply.kanji)
+    }
+
+    // ---- on-demand help ----
+
+    /** "Explain": meaning, key words and grammar of a tutor message, in English. */
+    fun explain(itemId: Long) {
+        val s = session ?: return
+        val item = _state.value.items.firstOrNull { it.id == itemId } as? ChatItem.Tutor ?: return
+        if (item.busy || item.explanation != null) return
+        patchTutor(itemId) { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val text = s.explain()
+                patchTutor(itemId) { it.copy(explanation = text, busy = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                patchTutor(itemId) { it.copy(busy = false) }
+                _state.update { it.copy(error = e.message ?: "Couldn't explain that.") }
+            }
+        }
+    }
+
+    /** "Stuck? Show ideas": two example answers to the tutor's last question. */
+    fun ideas(itemId: Long) {
+        val s = session ?: return
+        val item = _state.value.items.firstOrNull { it.id == itemId } as? ChatItem.Tutor ?: return
+        if (item.busy || item.suggestions.isNotEmpty()) return
+        patchTutor(itemId) { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val list = s.ideas()
+                patchTutor(itemId) { it.copy(suggestions = list, busy = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                patchTutor(itemId) { it.copy(busy = false) }
+                _state.update { it.copy(error = e.message ?: "Couldn't get ideas.") }
+            }
+        }
+    }
+
+    private fun patchTutor(id: Long, f: (ChatItem.Tutor) -> ChatItem.Tutor) = _state.update { st ->
+        st.copy(items = st.items.map { if (it is ChatItem.Tutor && it.id == id) f(it) else it })
     }
 
     private fun speakThenListen(text: String) {
@@ -230,6 +313,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         speaker.speak(text) {
             viewModelScope.launch(Dispatchers.Main) {
                 if (_state.value.phase != Phase.SPEAKING) return@launch
+                // Still generating the correction / translation? Don't open the mic until it's in.
+                val job = requestJob
+                if (job?.isActive == true) {
+                    _state.update { it.copy(phase = Phase.THINKING) }
+                    job.join()
+                    if (_state.value.phase != Phase.THINKING) return@launch
+                    _state.update { it.copy(phase = Phase.SPEAKING) }
+                }
                 if (!store.settings.value.autoListen || suppressAutoListen || typing || paused || !hasMicPermission()) {
                     _state.update { it.copy(phase = Phase.IDLE) }
                     return@launch
@@ -271,6 +362,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         autoListenJob?.cancel()
+        session?.close()
         listener.release()
         speaker.release()
     }

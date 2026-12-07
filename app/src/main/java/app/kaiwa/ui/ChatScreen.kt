@@ -543,7 +543,6 @@ private fun Scripts(line: Line, settings: Settings, revealEnglish: Boolean, colo
 @Composable
 private fun TutorBubble(item: ChatItem.Tutor, settings: Settings, isLast: Boolean, vm: ChatViewModel) {
     var reveal by rememberSaveable { mutableStateOf(false) }
-    var hints by rememberSaveable { mutableStateOf(false) }
     val fg = MaterialTheme.colorScheme.onSecondaryContainer
     Column(Modifier.fillMaxWidth()) {
         Surface(
@@ -566,17 +565,39 @@ private fun TutorBubble(item: ChatItem.Tutor, settings: Settings, isLast: Boolea
                 }
             }
         }
-        if (isLast && item.suggestions.isNotEmpty()) {
-            if (!hints) {
-                TextButton(onClick = { hints = true }) {
+        // On-demand help, answered by the on-device model.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (item.explanation == null) {
+                TextButton(onClick = { vm.explain(item.id) }, enabled = !item.busy) {
                     Icon(Icons.Default.Lightbulb, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Stuck? Show ideas")
+                    Text("Explain")
                 }
-            } else {
-                Column(Modifier.padding(top = 6.dp, start = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    item.suggestions.forEach { s -> SuggestionRow(s, vm) }
+            }
+            if (isLast && item.suggestions.isEmpty()) {
+                TextButton(onClick = { vm.ideas(item.id) }, enabled = !item.busy) {
+                    Icon(Icons.Default.Mic, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Stuck? Ideas")
                 }
+            }
+            if (item.busy) CircularProgressIndicator(Modifier.size(16.dp).padding(start = 2.dp), strokeWidth = 2.dp)
+        }
+        item.explanation?.let { text ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.widthIn(max = BubbleMaxWidth),
+            ) {
+                Text(
+                    text, style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+        if (item.suggestions.isNotEmpty()) {
+            Column(Modifier.padding(top = 6.dp, start = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                item.suggestions.forEach { s -> SuggestionRow(s, vm) }
             }
         }
     }

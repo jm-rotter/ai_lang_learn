@@ -22,8 +22,10 @@ android {
         applicationId = "app.kaiwa"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 3
+        versionName = "0.3.0"
+        // Pixel 8 is arm64: leave out the x86 native libs (the LLM runtime is large).
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     signingConfigs {
@@ -50,18 +52,21 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
+    // AGP 8.7's lint can't read Kotlin 2.4 (needed by the LiteRT-LM library); skip its release-time check.
+    lint { checkReleaseBuilds = false }
     buildFeatures { compose = true }
     packaging {
         resources {
             excludes += setOf(
                 "META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*",
                 "META-INF/INDEX.LIST", "META-INF/*.kotlin_module", "META-INF/versions/9/previous-compilation-data.bin",
-                "META-INF/native-image/**"
+                "META-INF/native-image/**", "META-INF/CONTRIBUTORS.md", "META-INF/*.md"
             )
         }
     }
 }
+
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
@@ -77,7 +82,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("com.anthropic:anthropic-java:3.17.0")
+    // On-device LLM (Gemma etc. as .litertlm) and an offline Japanese tokenizer for kana/romaji.
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
+    implementation("com.atilika.kuromoji:kuromoji-ipadic:0.9.0")
 
     testImplementation("junit:junit:4.13.2")
 }

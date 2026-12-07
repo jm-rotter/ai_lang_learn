@@ -2,6 +2,7 @@ package app.kaiwa.speech
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -38,11 +39,21 @@ class Listener(private val context: Context) {
     fun start(languageTag: String, cb: Callbacks) {
         stopInternal()
         isListening = true
-        launch(languageTag, cb, attempt = 0)
+        launch(languageTag, cb, attempt = 0, onDevice = true)
     }
 
-    private fun launch(languageTag: String, cb: Callbacks, attempt: Int) {
-        val r = SpeechRecognizer.createSpeechRecognizer(context)
+    private val onDeviceAvailable: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+
+    /**
+     * [onDevice]: use Android's fully on-device recognizer when the phone has one (API 33+). If its language
+     * pack isn't installed we retry once with the normal recognizer, asking it to stay offline when it can.
+     */
+    private fun launch(languageTag: String, cb: Callbacks, attempt: Int, onDevice: Boolean) {
+        val useOnDevice = onDevice && onDeviceAvailable
+        val r = if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+            SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+        else SpeechRecognizer.createSpeechRecognizer(context)
         recognizer = r
         var ready = false
         var finished = false
@@ -77,6 +88,15 @@ class Listener(private val context: Context) {
 
             override fun onError(error: Int) {
                 if (recognizer !== r || finished) return
+                if (useOnDevice && !ready &&
+                    (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)
+                ) {
+                    finished = true
+                    recognizer = null
+                    r.destroy()
+                    main.post { launch(languageTag, cb, attempt = 0, onDevice = false) }
+                    return
+                }
                 // Restarting right after the previous recognizer was destroyed (e.g. auto-listen after TTS)
                 // can fail with BUSY/CLIENT while the service is still unbinding: retry with a fresh one.
                 if (!ready && attempt < 2 &&
@@ -85,7 +105,7 @@ class Listener(private val context: Context) {
                     finished = true
                     recognizer = null
                     r.destroy()
-                    val again = Runnable { retry = null; launch(languageTag, cb, attempt + 1) }
+                    val again = Runnable { retry = null; launch(languageTag, cb, attempt + 1, onDevice) }
                     retry = again
                     main.postDelayed(again, 300)
                     return
@@ -112,6 +132,7 @@ class Listener(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             // Learners pause mid-sentence; ask for a longer silence window (not all engines honor it).
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
@@ -159,6 +180,15 @@ class Speaker(context: Context) {
         if (status == TextToSpeech.SUCCESS) {
             val r = tts.setLanguage(Locale.JAPAN)
             ready = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
+            if (ready) {
+                // Prefer a Japanese voice that works without a connection (needs the voice data installed).
+                runCatching {
+                    tts.voices.orEmpty()
+                        .filter { it.locale.language == "ja" && !it.isNetworkConnectionRequired && "notInstalled" !in it.features }
+                        .maxByOrNull { it.quality }
+                        ?.let { tts.voice = it }
+                }
+            }
         }
         val (id, text) = synchronized(lock) {
             initDone = true

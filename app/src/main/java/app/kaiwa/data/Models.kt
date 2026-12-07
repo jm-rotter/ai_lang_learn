@@ -38,24 +38,15 @@ enum class Level(val label: String, val promptDescription: String) {
 
 @Serializable
 data class Settings(
-    val apiKey: String = "",
-    val model: String = DEFAULT_MODEL,
+    /** Try the GPU for the on-device model (faster on some phones, flaky on others). */
+    val useGpu: Boolean = false,
     val level: Level = Level.BEGINNER,
     val speechRate: Float = 0.85f,
     val autoListen: Boolean = true,
     val showRomaji: Boolean = true,
     val showKana: Boolean = true,
     val showEnglish: Boolean = false,
-) {
-    companion object {
-        const val DEFAULT_MODEL = "claude-opus-5-5"
-        val MODELS = listOf(
-            "claude-opus-5-5" to "Claude Opus 5.5 (best)",
-            "claude-sonnet-5-5" to "Claude Sonnet 5.5 (faster, cheaper)",
-            "claude-haiku-5-5" to "Claude Haiku 5.5 (fastest, cheapest)",
-        )
-    }
-}
+)
 
 /** A sentence shown in four scripts. */
 @Serializable
@@ -83,7 +74,7 @@ data class Suggestion(
     val english: String = "",
 )
 
-/** The structured result Claude returns each turn. */
+/** The structured result of one tutor turn. */
 @Serializable
 data class TutorTurn(
     val you: Line = Line(),

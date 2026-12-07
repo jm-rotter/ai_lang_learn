@@ -57,6 +57,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import app.kaiwa.App
+import app.kaiwa.ai.TutorException
+import kotlinx.coroutines.launch
 import app.kaiwa.data.Level
 import app.kaiwa.data.Settings
 import app.kaiwa.data.Store
@@ -74,7 +84,8 @@ fun HomeScreen(
 ) {
     val lists by store.lists.collectAsState()
     val settings by store.settings.collectAsState()
-    val needsKey = settings.apiKey.isBlank()
+    val context = LocalContext.current
+    val needsKey = !(context.applicationContext as App).llm.hasModel
 
     Scaffold(
         topBar = {
@@ -98,8 +109,8 @@ fun HomeScreen(
                     ),
                 ) {
                     Column(Modifier.padding(16.dp)) {
-                        Text("Add your Claude API key", fontWeight = FontWeight.Bold)
-                        Text("Tap here to open Settings. The app needs a key to talk.")
+                        Text("Add the on-device model", fontWeight = FontWeight.Bold)
+                        Text("Tap here to open Settings and pick the model file. One-time setup.")
                     }
                 }
             }
@@ -253,9 +264,6 @@ fun EditListScreen(store: Store, listId: String?, onDone: () -> Unit) {
 @Composable
 fun SettingsScreen(store: Store, onBack: () -> Unit) {
     val s by store.settings.collectAsState()
-    // Local field state so trimming doesn't fight the cursor; persisted on every change, so
-    // leaving via the system back gesture can't lose it.
-    var key by rememberSaveable { mutableStateOf(s.apiKey) }
 
     Scaffold(
         topBar = {
@@ -274,19 +282,44 @@ fun SettingsScreen(store: Store, onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Section("Claude API key")
-            OutlinedTextField(
-                key,
-                { v -> key = v; store.updateSettings { it.copy(apiKey = v.trim()) } },
-                modifier = Modifier.fillMaxWidth(), singleLine = true,
-                placeholder = { Text("sk-ant-…") },
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            )
-            Text(
-                "Create one at console.anthropic.com → API keys. Stored only on this phone.",
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Section("On-device tutor model")
+            run {
+                val llm = (LocalContext.current.applicationContext as App).llm
+                val scope = rememberCoroutineScope()
+                var hasModel by remember { mutableStateOf(llm.hasModel) }
+                var progress by remember { mutableStateOf<Float?>(null) }
+                var modelError by remember { mutableStateOf<String?>(null) }
+                val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+                    if (uri == null) return@rememberLauncherForActivityResult
+                    modelError = null
+                    progress = 0f
+                    scope.launch {
+                        try {
+                            llm.importModel(uri) { p -> progress = p }
+                        } catch (e: TutorException) {
+                            modelError = e.message
+                        } catch (e: Exception) {
+                            modelError = "Couldn't copy the model: ${e.message}"
+                        }
+                        progress = null
+                        hasModel = llm.hasModel
+                    }
+                }
+                Text(
+                    if (hasModel) "Model installed (${llm.modelFile.length() / (1024 * 1024)} MB)."
+                    else "No model yet. Download a .litertlm model (see the README: Gemma 3n E2B is recommended), " +
+                        "then pick it here. It is copied into the app once and everything after runs offline.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
+                modelError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = progress == null) {
+                    Text(if (hasModel) "Replace model file…" else "Choose model file…")
+                }
+                Toggle("Use GPU (experimental)", "Can be faster; falls back to CPU if it fails", s.useGpu) { v ->
+                    store.updateSettings { it.copy(useGpu = v) }
+                }
+            }
 
             Section("Your level")
             Level.entries.forEach { lv ->
@@ -316,14 +349,6 @@ fun SettingsScreen(store: Store, onBack: () -> Unit) {
                 store.updateSettings { it.copy(showEnglish = v) }
             }
 
-            Section("Model")
-            Settings.MODELS.forEach { (id, label) ->
-                FilterChip(
-                    selected = s.model == id,
-                    onClick = { store.updateSettings { it.copy(model = id) } },
-                    label = { Text(label) },
-                )
-            }
             Spacer(Modifier.height(32.dp))
         }
     }
