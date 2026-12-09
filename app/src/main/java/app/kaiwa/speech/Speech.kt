@@ -26,6 +26,8 @@ class Listener(private val context: Context) {
         fun onFinal(text: String)
         fun onError(message: String?) // null = nothing heard, not a real error
         fun onLevel(rms: Float)
+        /** The recognizer decided you stopped talking (start of the ASR-time measurement). */
+        fun onEndOfSpeech() {}
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -71,7 +73,7 @@ class Listener(private val context: Context) {
             override fun onBeginningOfSpeech() { ready = true }
             override fun onRmsChanged(rmsdB: Float) { if (recognizer === r && !finished) cb.onLevel(rmsdB) }
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() { if (recognizer === r && !finished) cb.onEndOfSpeech() }
             override fun onEvent(eventType: Int, params: Bundle?) {}
 
             override fun onPartialResults(partialResults: Bundle?) {
@@ -161,19 +163,24 @@ class Listener(private val context: Context) {
 }
 
 /**
- * Japanese text-to-speech via the system TTS engine (Google TTS on Pixel).
+ * Japanese text-to-speech via the system TTS engine (Google TTS on Pixel), fed sentence by sentence.
  *
- * Only the most recent [speak] call's `done` ever fires, and at most once: a newer speak() or stop()
- * supersedes it. Progress callbacks arrive on a binder thread and are matched by utterance ID, so a
- * stale utterance finishing (or being flushed) can't trigger the current one's `done`.
+ * Usage: [begin] a reply (flushes anything still playing), [add] each sentence as soon as it is complete
+ * (queued, so playback starts before the whole reply exists), then [end]. `done` fires once, after the
+ * last queued sentence has finished, but only if no newer [begin]/[stop] superseded this reply.
+ * Progress callbacks arrive on a binder thread and are matched by session, so a flushed utterance
+ * finishing can't trigger the current reply's `done`.
  */
 class Speaker(context: Context) {
     @Volatile private var ready = false
     @Volatile private var initDone = false
     private val lock = Any()
-    private var currentId: String? = null
-    private var currentDone: (() -> Unit)? = null
-    private var pendingText: String? = null
+    private var session = 0L
+    private var seq = 0L
+    private var outstanding = 0
+    private var closed = true
+    private var done: (() -> Unit)? = null
+    private val backlog = ArrayList<Pair<String, String>>() // queued before the engine finished starting
     @Volatile var rate: Float = 0.85f
 
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
@@ -190,56 +197,83 @@ class Speaker(context: Context) {
                 }
             }
         }
-        val (id, text) = synchronized(lock) {
-            initDone = true
-            (currentId to pendingText).also { pendingText = null }
-        }
-        if (id != null && text != null) {
-            if (ready) utter(id, text) else finish(id) // engine failed: don't stall the loop
-        }
+        val queued = synchronized(lock) { initDone = true; backlog.toList().also { backlog.clear() } }
+        queued.forEach { (id, text) -> if (ready) utter(id, text) else finishOne(id) } // engine failed: don't stall the loop
     }.also { t ->
         t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) = finish(utteranceId)
-            override fun onStop(utteranceId: String?, interrupted: Boolean) = finish(utteranceId)
+            override fun onDone(utteranceId: String?) = finishOne(utteranceId)
+            override fun onStop(utteranceId: String?, interrupted: Boolean) = finishOne(utteranceId)
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) = finish(utteranceId)
-            override fun onError(utteranceId: String?, errorCode: Int) = finish(utteranceId)
+            override fun onError(utteranceId: String?) = finishOne(utteranceId)
+            override fun onError(utteranceId: String?, errorCode: Int) = finishOne(utteranceId)
         })
     }
 
     val isReady: Boolean get() = ready
 
-    /** Speaks [text]; [done] fires (on any thread) when it finishes or fails, unless superseded by speak()/stop(). */
-    fun speak(text: String, done: () -> Unit = {}) {
-        val id = "u" + System.nanoTime()
-        val deferred = synchronized(lock) {
-            currentId = id
-            currentDone = done
-            pendingText = if (initDone) null else text
-            !initDone
+    /** Starts a new reply, cutting off whatever was playing. [done] fires after [end] once everything has played. */
+    fun begin(done: () -> Unit = {}) {
+        synchronized(lock) {
+            session++
+            outstanding = 0
+            closed = false
+            this.done = done
+            backlog.clear()
         }
-        if (deferred) return
-        if (ready) utter(id, text) else finish(id)
+        if (initDone) tts.stop()
+    }
+
+    /** Queues one sentence of the current reply. */
+    fun add(text: String) {
+        val id = synchronized(lock) {
+            if (closed) return
+            outstanding++
+            "$session:${seq++}"
+        }
+        val defer = synchronized(lock) { if (!initDone) { backlog += id to text; true } else false }
+        if (defer) return
+        if (ready) utter(id, text) else finishOne(id)
+    }
+
+    /** No more sentences are coming for the current reply. */
+    fun end() {
+        synchronized(lock) { closed = true }
+        maybeFinish()
+    }
+
+    /** Speaks a single piece of text (replay buttons, corrections). */
+    fun speak(text: String, done: () -> Unit = {}) {
+        begin(done)
+        add(text)
+        end()
     }
 
     private fun utter(id: String, text: String) {
         tts.setSpeechRate(rate)
-        if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) finish(id)
+        if (tts.speak(text, TextToSpeech.QUEUE_ADD, null, id) != TextToSpeech.SUCCESS) finishOne(id)
     }
 
-    private fun finish(utteranceId: String?) {
+    private fun finishOne(utteranceId: String?) {
+        val sid = utteranceId?.substringBefore(':')?.toLongOrNull() ?: return
+        synchronized(lock) {
+            if (sid != session || outstanding == 0) return
+            outstanding--
+        }
+        maybeFinish()
+    }
+
+    private fun maybeFinish() {
         val d = synchronized(lock) {
-            if (utteranceId == null || utteranceId != currentId) return
-            currentId = null
-            currentDone.also { currentDone = null }
+            if (!closed || outstanding != 0) return
+            done.also { done = null }
         }
         d?.invoke()
     }
 
     /** Stops speech; the current `done` will not fire. */
     fun stop() {
-        synchronized(lock) { currentId = null; currentDone = null; pendingText = null }
+        synchronized(lock) { session++; outstanding = 0; closed = true; done = null; backlog.clear() }
         if (initDone) tts.stop()
     }
 

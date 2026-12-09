@@ -2,10 +2,10 @@ package app.kaiwa.ai
 
 import android.content.Context
 import android.net.Uri
-import app.kaiwa.data.Feedback
+import android.provider.OpenableColumns
 import app.kaiwa.data.Level
 import app.kaiwa.data.Line
-import app.kaiwa.data.TutorTurn
+import app.kaiwa.data.Suggestion
 import app.kaiwa.data.VocabList
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
@@ -14,10 +14,11 @@ import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.ExperimentalApi
+import com.google.ai.edge.litertlm.ExperimentalFlags
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.SamplerConfig
-import app.kaiwa.data.Suggestion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -31,22 +32,35 @@ import kotlin.coroutines.resumeWithException
 class TutorException(message: String) : Exception(message)
 
 /**
- * Owns the on-device LLM engine (LiteRT-LM, e.g. Gemma 3n E2B). Loading a ~3 GB model takes several
- * seconds, so the engine lives for the whole process and is shared by every chat session.
+ * Owns the on-device LLM engine (LiteRT-LM `.litertlm` models). Loading takes a few seconds, so the engine
+ * lives for the whole process and is shared by every chat session.
+ *
+ * The model is read straight from the app's external files dir (`/sdcard/Android/data/app.kaiwa/files/`),
+ * so `adb push` puts it in place with no copy; the in-app file picker copies into the same folder.
  */
 class LocalLlm(private val context: Context) {
     private val lock = Mutex()
     private var engine: Engine? = null
     private var loaded: Pair<String, Boolean>? = null
 
-    val modelFile: File get() = File(context.filesDir, MODEL_NAME)
-    val hasModel: Boolean get() = modelFile.length() > 0
+    /** Where models live (created on first call; the app must have run once for adb push to find it). */
+    val modelDir: File get() = (context.getExternalFilesDir(null) ?: context.filesDir).also { it.mkdirs() }
 
-    /** Copies a model the user picked (a .litertlm file) into app storage, where the native engine can open it. */
+    /** The newest `.litertlm` file in [modelDir], or null. */
+    val modelFile: File?
+        get() = modelDir.listFiles { f -> f.isFile && f.extension == "litertlm" && f.length() > 0 }
+            ?.maxByOrNull { it.lastModified() }
+
+    val hasModel: Boolean get() = modelFile != null
+
+    /** Copies a model the user picked into [modelDir]. */
     suspend fun importModel(uri: Uri, onProgress: (Float) -> Unit = {}) = withContext(Dispatchers.IO) {
         lock.withLock {
             closeEngine()
-            val tmp = File(context.filesDir, "$MODEL_NAME.part")
+            val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                ?.takeIf { it.endsWith(".litertlm") } ?: "model.litertlm"
+            val tmp = File(modelDir, "$name.part")
             val total = context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
             context.contentResolver.openInputStream(uri)?.use { input ->
                 tmp.outputStream().use { out ->
@@ -61,27 +75,23 @@ class LocalLlm(private val context: Context) {
                     }
                 }
             } ?: throw TutorException("Couldn't open that file.")
-            if (!tmp.renameTo(modelFile)) {
-                modelFile.delete()
-                if (!tmp.renameTo(modelFile)) throw TutorException("Couldn't save the model file.")
-            }
+            val dest = File(modelDir, name)
+            dest.delete()
+            if (!tmp.renameTo(dest)) throw TutorException("Couldn't save the model file.")
         }
     }
 
-    fun deleteModel() {
-        closeEngine()
-        modelFile.delete()
-    }
-
     /** Loads (or reuses) the engine. Throws [TutorException] with a readable message on failure. */
+    @OptIn(ExperimentalApi::class)
     private fun engine(useGpu: Boolean): Engine {
-        val key = modelFile.path to useGpu
+        val file = modelFile ?: throw TutorException("No on-device model found. See Settings for how to add one.")
+        val key = file.path to useGpu
         engine?.let { if (loaded == key) return it }
         closeEngine()
-        if (!hasModel) throw TutorException("No on-device model yet. Pick a model file in Settings.")
+        ExperimentalFlags.enableBenchmark = true // TTFT and tokens/sec for the status bar
         fun build(gpu: Boolean): Engine = Engine(
             EngineConfig(
-                modelPath = modelFile.path,
+                modelPath = file.path,
                 backend = if (gpu) Backend.GPU() else Backend.CPU(),
                 maxNumTokens = MAX_TOKENS,
                 cacheDir = context.cacheDir.path,
@@ -91,9 +101,9 @@ class LocalLlm(private val context: Context) {
             build(useGpu)
         } catch (t: Throwable) {
             // GPU delegate is flaky on some devices: fall back to the CPU once before giving up.
-            if (!useGpu) throw TutorException("Couldn't load the model (${t.message}). Is it a .litertlm file?")
+            if (!useGpu) throw TutorException("Couldn't load ${file.name} (${t.message}). Is it a .litertlm file?")
             try { build(false) } catch (t2: Throwable) {
-                throw TutorException("Couldn't load the model (${t2.message}). Is it a .litertlm file?")
+                throw TutorException("Couldn't load ${file.name} (${t2.message}). Is it a .litertlm file?")
             }
         }
         engine = e
@@ -101,7 +111,7 @@ class LocalLlm(private val context: Context) {
         return e
     }
 
-    /** Heavy: loads the model if needed. Run on a background thread. */
+    /** Heavy: loads the model if needed. Runs [block] on a background thread, one at a time. */
     suspend fun <T> use(useGpu: Boolean, block: suspend (Engine) -> T): T = withContext(Dispatchers.Default) {
         lock.withLock { block(engine(useGpu)) }
     }
@@ -113,15 +123,41 @@ class LocalLlm(private val context: Context) {
     }
 
     companion object {
-        const val MODEL_NAME = "model.litertlm"
-        const val MAX_TOKENS = 4096
+        /** Context budget for the whole conversation: keeps the KV cache (and RAM) small. */
+        const val MAX_TOKENS = 2048
     }
 }
 
+/** What the tutor said so far, parsed from the streamed text. */
+data class Stream(
+    /** Reply text for the chat bubble (no tip, no markdown). */
+    val display: String,
+    /** The "(…)" tip, shown under the bubble and never spoken. */
+    val tip: String,
+    /** Complete sentences so far, cleaned for text-to-speech; only ever grows. */
+    val sentences: List<String>,
+)
+
+/** The finished turn. */
+data class Reply(
+    val you: Line,
+    val reply: Line,
+    val tip: String,
+    /** The tip's better sentence with furigana / romaji, and the rest of the tip (what was wrong). Null if no tip. */
+    val tipLine: Line?,
+    val tipWhy: String,
+    /** 1-based vocab items the learner used, detected locally from what they said. */
+    val usedItems: List<Int>,
+    val ttftMs: Long,
+    val tokensPerSec: Double,
+)
+
 /**
- * A conversation with the on-device model. The model answers in a tagged format, reply first, so the app can
- * start speaking the reply while the correction and translation are still being generated.
+ * A conversation with the on-device model. The model answers in plain Japanese (1–2 sentences, then maybe a
+ * "(tip)"), streamed token by token so the app can show and speak it while it is still being written.
+ * Context is a rolling window: the last [KEEP_TURNS] exchanges.
  */
+@OptIn(ExperimentalApi::class)
 class LocalTutorSession(
     private val llm: LocalLlm,
     level: Level,
@@ -130,45 +166,110 @@ class LocalTutorSession(
 ) {
     private val system = buildSystemPrompt(level, vocab)
     private var conversation: Conversation? = null
-    /** (learner message, raw model output) pairs, used to rebuild the conversation when the context fills up. */
+    private var liveTurns = 0
+    /** (learner message, tutor reply) pairs, used to rebuild the conversation with just the recent ones. */
     private val turns = mutableListOf<Pair<String, String>>()
     private val vocabForms: List<Set<String>?> by lazy { vocab?.items.orEmpty().map { vocabHeadForms(it) } }
 
-    /** Opening turn. [onReply] fires as soon as the reply text is complete, before the rest of the answer. */
-    suspend fun start(onReply: (Line) -> Unit = {}): TutorTurn = send(START_MESSAGE, onReply)
+    /** Opening turn. */
+    suspend fun start(onStream: (Stream) -> Unit = {}): Reply = send(START_MESSAGE, onStream)
 
-    suspend fun send(text: String, onReply: (Line) -> Unit = {}): TutorTurn {
-        var early = false
-        val raw = generate(text) { acc ->
-            if (!early) earlyReply(acc)?.let { early = true; onReply(Reading.line(clean(it))) }
+    suspend fun send(text: String, onStream: (Stream) -> Unit = {}): Reply {
+        val t0 = System.nanoTime()
+        var firstChunkNs = 0L
+        var chunks = 0
+        var benchTps = 0.0
+        val raw = generate(text, onDone = { conv ->
+            benchTps = runCatching { conv.getBenchmarkInfo().lastDecodeTokensPerSecond }.getOrDefault(0.0)
+        }) { acc ->
+            if (firstChunkNs == 0L) firstChunkNs = System.nanoTime()
+            chunks++
+            onStream(parseStream(acc, final = false))
         }
-        val turn = parseTurn(raw, text, vocabForms.takeIf { vocab != null }.orEmpty())
-        turns += text to raw
-        return turn
+        val end = System.nanoTime()
+        val finalStream = parseStream(raw, final = true)
+        onStream(finalStream)
+        if (finalStream.display.isBlank()) throw TutorException("The model returned nothing. Try again.")
+        turns += text to raw.trim()
+
+        val isApp = text.startsWith("[App")
+        val english = text.startsWith(ENGLISH_MIC_TAG)
+        val said = text.removePrefix(ENGLISH_MIC_TAG).trim()
+        val used = if (isApp || english) emptyList() else {
+            val forms = Reading.baseForms(said)
+            vocabForms.takeIf { vocab != null }.orEmpty()
+                .mapIndexedNotNull { i, need -> if (need != null && forms.containsAll(need)) i + 1 else null }
+        }
+        val genSec = (end - (if (firstChunkNs > 0) firstChunkNs else t0)) / 1e9
+        return Reply(
+            you = when {
+                isApp -> Line()
+                english -> Line(english = said)
+                else -> Reading.line(said)
+            },
+            reply = Reading.line(finalStream.display),
+            tip = finalStream.tip,
+            tipLine = parseTip(finalStream.tip).first?.let { Reading.line(it) },
+            tipWhy = parseTip(finalStream.tip).second,
+            usedItems = used,
+            ttftMs = if (firstChunkNs > 0) (firstChunkNs - t0) / 1_000_000 else 0,
+            tokensPerSec = if (benchTps > 0) benchTps else if (genSec > 0) chunks / genSec else 0.0,
+        )
     }
 
-    /** English explanation of the tutor's last message: meaning, key words, grammar. */
-    suspend fun explain(): String {
-        val raw = generate(EXPLAIN_MESSAGE)
-        return parseFields(raw, HELP_TAGS)["HELP"]?.takeIf { it.isNotBlank() }?.let(::clean)
-            ?: clean(raw).takeIf { it.isNotBlank() }
-            ?: throw TutorException("No explanation came back. Try again.")
-    }
+    /**
+     * Natural English translation of a tutor message, streamed into [onPartial]. (The grammar notes come from
+     * [Grammar], which is rule-based and instant, because a small model explains grammar unreliably.) It can be
+     * cancelled, because it shares the one engine with the conversation and must never make the next turn wait.
+     */
+    suspend fun explain(japanese: String, onPartial: (String) -> Unit = {}): String = helper(
+        "Translate this Japanese into natural English. Reply with only the English translation, nothing else.\n" +
+            "Japanese: 「$japanese」",
+        maxTokens = EXPLAIN_MAX_TOKENS,
+        onPartial = onPartial,
+    )
 
-    /** Two example answers to the tutor's last question, for when the learner is stuck. */
-    suspend fun ideas(): List<Suggestion> {
-        val raw = generate(IDEAS_MESSAGE)
+    /** Two example answers the learner could give to the tutor's [question]. */
+    suspend fun ideas(question: String): List<Suggestion> {
+        val raw = helper(
+            "A Japanese tutor asked the student: 「$question」\nGive two different short answers the student could say, one per line, formatted exactly as: Japanese = English",
+        )
         val list = parseIdeas(raw)
         if (list.isEmpty()) throw TutorException("No ideas came back. Try again.")
         return list
     }
 
-    private suspend fun generate(text: String, onChunk: (String) -> Unit = {}): String {
+    /** One-shot question to the model in a throwaway conversation, so it never touches the chat context. */
+    private suspend fun helper(prompt: String, maxTokens: Int = HELPER_MAX_TOKENS, onPartial: (String) -> Unit = {}): String {
         val out = llm.use(useGpu) { engine ->
-            val conv = conversation?.takeIf { it.isAlive && it.getTokenCount() < MAX_TOKENS * 3 / 4 }
-                ?: newConversation(engine)
+            val conv = engine.createConversation(
+                ConversationConfig(
+                    systemInstruction = Contents.of("You are a concise Japanese teacher. Answer in plain English (Japanese only for examples), no markdown."),
+                    samplerConfig = SamplerConfig(topK = 40, topP = 0.9, temperature = 0.3, seed = 0),
+                    maxOutputToken = maxTokens,
+                )
+            )
             try {
-                stream(conv, text, onChunk)
+                stream(conv, prompt) { acc -> onPartial(clean(acc)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                throw TutorException("The on-device model failed (${t.message}). Try again.")
+            } finally {
+                runCatching { conv.close() }
+            }
+        }
+        return clean(out).takeIf { it.isNotBlank() } ?: throw TutorException("The model returned nothing. Try again.")
+    }
+
+    private suspend fun generate(text: String, onDone: (Conversation) -> Unit, onChunk: (String) -> Unit): String {
+        val out = llm.use(useGpu) { engine ->
+            val existing = conversation
+            val conv = existing?.takeIf {
+                it.isAlive && liveTurns <= MAX_LIVE_TURNS && it.getTokenCount() < LocalLlm.MAX_TOKENS * 3 / 4
+            } ?: newConversation(engine)
+            try {
+                stream(conv, text, onChunk).also { liveTurns++; onDone(conv) }
             } catch (e: CancellationException) {
                 conversation?.close(); conversation = null
                 throw e
@@ -203,12 +304,15 @@ class LocalTutorSession(
 
     private fun newConversation(engine: Engine): Conversation {
         conversation?.close()
-        val history = turns.takeLast(KEEP_TURNS).flatMap { (u, m) -> listOf(Message.user(u), Message.model(m)) }
+        val recent = turns.takeLast(KEEP_TURNS)
+        liveTurns = recent.size
+        val history = recent.flatMap { (u, m) -> listOf(Message.user(u), Message.model(m)) }
         return engine.createConversation(
             ConversationConfig(
                 systemInstruction = Contents.of(system),
                 initialMessages = history,
-                samplerConfig = SamplerConfig(topK = 40, topP = 0.9, temperature = 0.6, seed = 0),
+                samplerConfig = SamplerConfig(topK = 40, topP = 0.9, temperature = 0.7, seed = 0),
+                maxOutputToken = MAX_REPLY_TOKENS,
             )
         ).also { conversation = it }
     }
@@ -220,108 +324,90 @@ class LocalTutorSession(
 
     companion object {
         const val START_MESSAGE = "[App: The session is starting. Greet me briefly and ask your first question.]"
-        const val EXPLAIN_MESSAGE =
-            "[App: explain] In English, explain your last REPLY to me: what it means, the key words with their readings, and the grammar it uses. Answer on one line starting with HELP:"
-        const val IDEAS_MESSAGE =
-            "[App: ideas] I'm stuck. Give two different short answers I could say to your last question, each as Japanese = English, on one line starting with IDEAS: and separated by |"
         const val ENGLISH_MIC_TAG = "[Learner used the English mic]"
-        private const val MAX_TOKENS = LocalLlm.MAX_TOKENS
+        /** Cap on generated tokens per reply (keeps latency low). */
+        const val MAX_REPLY_TOKENS = 120
+        private const val HELPER_MAX_TOKENS = 200
+        private const val EXPLAIN_MAX_TOKENS = 90
+        /** Rolling context: rebuild with the last 4 exchanges once the live conversation holds more than 6. */
         private const val KEEP_TURNS = 4
+        private const val MAX_LIVE_TURNS = 6
 
         private fun Message.text(): String =
             contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }
 
-        // ---- parsing ----
+        // ---- streamed reply parsing ----
 
-        private val TURN_TAGS = setOf("FIX", "WHY", "REPLY", "EN")
-        private val HELP_TAGS = setOf("HELP", "IDEAS")
-        private val TAG_LINE = Regex("^\\s*\\**(FIX|WHY|REPLY|EN|HELP|IDEAS)\\**\\s*[:：]\\s*(.*)$", RegexOption.IGNORE_CASE)
-        private val EARLY_REPLY = Regex("REPLY\\**\\s*[:：]\\s*(.*?)\\n\\s*\\**(?:FIX|WHY|EN)\\**\\s*[:：]", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        private val JAPANESE = Regex("[\\u3040-\\u30FF\\u4E00-\\u9FFF]")
+        private val SENTENCE_END = setOf('。', '！', '？', '!', '?', '\n')
 
-        /** The REPLY text once it is complete (the next field has started) in a partially streamed answer. */
-        fun earlyReply(partial: String): String? =
-            EARLY_REPLY.find(partial)?.groupValues?.get(1)?.let(::clean)?.takeIf { it.isNotEmpty() && JAPANESE.containsMatchIn(it) }
+        /** Strips quotes / markdown the model sometimes adds around text. */
+        fun clean(s: String) = s.trim().trim('*', '`', '"', '「', '」', ' ').trim()
 
-        /** "jp = en | jp = en" → suggestions. */
-        fun parseIdeas(raw: String): List<Suggestion> {
-            val body = parseFields(raw, HELP_TAGS)["IDEAS"] ?: raw
-            return body.split('|', '\n').mapNotNull { part ->
+        /** Markdown, furigana brackets and bullets removed. */
+        fun stripMarkup(s: String): String = s
+            .replace(Regex("\\[[^\\]]*\\]|\\{[^\\}]*\\}|《[^》]*》"), "")   // furigana-style brackets
+            .replace(Regex("(?m)^\\s*(?:#{1,6}|[-*•>]+)\\s+"), "")      // headings, bullets, quotes
+            .replace(Regex("[*_`#~]+"), "")
+            .replace(Regex("[ \\t]+"), " ")
+
+        /** For text-to-speech: drop Latin-script notes; null if nothing Japanese is left to say. */
+        fun speakable(sentence: String): String? {
+            val t = sentence.replace(Regex("[A-Za-z][A-Za-z0-9 ,.'’\\-]*"), " ").replace(Regex("\\s+"), " ").trim()
+            return t.takeIf { JAPANESE.containsMatchIn(it) }
+        }
+
+        /**
+         * Splits the text so far into the spoken reply and the "(tip)", and finds the complete sentences.
+         * Text inside ( ) / （ ） is the tip: shown, never spoken. With [final], an unterminated last sentence counts.
+         */
+        fun parseStream(raw: String, final: Boolean): Stream {
+            val spoken = StringBuilder()
+            val tip = StringBuilder()
+            var depth = 0
+            for (c in raw) when {
+                c == '(' || c == '（' -> { depth++; if (depth == 1 && tip.isNotEmpty()) tip.append(' ') }
+                c == ')' || c == '）' -> if (depth > 0) depth--
+                depth > 0 -> tip.append(c)
+                else -> spoken.append(c)
+            }
+            val text = stripMarkup(spoken.toString()).trim()
+            val sentences = ArrayList<String>()
+            var start = 0
+            for (i in text.indices) if (text[i] in SENTENCE_END) {
+                speakable(text.substring(start, i + 1))?.let { sentences += it }
+                start = i + 1
+            }
+            if (final && start < text.length) speakable(text.substring(start))?.let { sentences += it }
+            return Stream(display = text, tip = clean(tip.toString()), sentences = sentences)
+        }
+
+        private val JP_RUN = Regex("[\\u3040-\\u30FF\\u4E00-\\u9FFF][\\u3040-\\u30FF\\u4E00-\\u9FFF、。！？ー・]*")
+
+        /**
+         * Splits a tip like "Better: 学校に行きました。 — use に, not を, for the destination." into the better
+         * Japanese sentence (shown with furigana and a Listen button) and the explanation of the mistake.
+         */
+        fun parseTip(tip: String): Pair<String?, String> {
+            val t = tip.trim()
+            if (t.isEmpty()) return null to ""
+            val m = JP_RUN.find(t) ?: return null to t
+            val better = m.value.trim()
+            if (better.length < 2) return null to t
+            val rest = (t.removeRange(m.range)).replace(Regex("^\\s*(?:Better|Tip|You could say|Try)\\s*[:：]?\\s*", RegexOption.IGNORE_CASE), "")
+                .trim().trimStart('—', '-', '–', ':', '：', ' ').trim()
+            return better to rest
+        }
+
+        /** "Japanese = English" lines → suggestions. */
+        fun parseIdeas(raw: String): List<Suggestion> =
+            raw.split('\n', '|').mapNotNull { part ->
                 val bits = part.split('=', '＝', limit = 2)
-                val jp = clean(bits[0].removePrefix("-").trim())
+                val jp = clean(bits[0].replace(Regex("^\\s*(?:[-*•]|\\d+[.)])\\s*"), ""))
                 if (!JAPANESE.containsMatchIn(jp)) return@mapNotNull null
                 val l = Reading.line(jp)
                 Suggestion(japanese = l.kanji, kana = l.kana, romaji = l.romaji, english = bits.getOrNull(1)?.let(::clean).orEmpty())
             }.take(2)
-        }
-
-        /** Splits the model's output into its tagged fields (a field may continue over several lines). */
-        fun parseFields(raw: String, tags: Set<String> = TURN_TAGS): Map<String, String> {
-            val fields = LinkedHashMap<String, StringBuilder>()
-            var cur: StringBuilder? = null
-            for (line in raw.lines()) {
-                val m = TAG_LINE.matchEntire(line)?.takeIf { it.groupValues[1].uppercase() in tags }
-                if (m != null) {
-                    cur = fields.getOrPut(m.groupValues[1].uppercase()) { StringBuilder() }
-                    cur.append(m.groupValues[2].trim())
-                } else if (cur != null && line.isNotBlank()) {
-                    cur.append(' ').append(line.trim())
-                }
-            }
-            return fields.mapValues { it.value.toString().trim() }
-        }
-
-        private val JAPANESE = Regex("[\\u3040-\\u30FF\\u4E00-\\u9FFF]")
-
-        /** Strips quotes / markdown the small model sometimes adds around a field. */
-        fun clean(s: String) = s.trim().trim('*', '`', '"', '「', '」', ' ').trim()
-
-        private fun isOk(fix: String) =
-            fix.isBlank() || clean(fix).trimEnd('.', '。', '!', '！').equals("OK", ignoreCase = true)
-
-        fun parseTurn(raw: String, learnerText: String, vocabForms: List<Set<String>?>): TutorTurn {
-            val f = parseFields(raw)
-            var reply = clean(f["REPLY"].orEmpty())
-            if (reply.isEmpty()) {
-                // Model ignored the format. If it wrote plain Japanese, use that as the reply.
-                val plain = raw.lines().map { clean(it) }.firstOrNull { JAPANESE.containsMatchIn(it) && TAG_LINE.matchEntire(it) == null }
-                if (plain == null) throw TutorException("Couldn't read the tutor's reply. Try again.")
-                reply = plain
-            }
-            val isApp = learnerText.startsWith("[App")
-            val english = learnerText.startsWith(ENGLISH_MIC_TAG)
-            val said = learnerText.removePrefix(ENGLISH_MIC_TAG).trim()
-
-            val you = when {
-                isApp -> Line()
-                english -> Line(english = said)
-                else -> Reading.line(said)
-            }
-            val fixText = clean(f["FIX"].orEmpty())
-            val feedback = when {
-                isApp -> Feedback(ok = true)
-                isOk(fixText) && !english -> Feedback(ok = true, note = "")
-                !JAPANESE.containsMatchIn(fixText) -> Feedback(ok = true, note = f["WHY"].orEmpty().let(::clean))
-                else -> {
-                    val better = Reading.line(fixText)
-                    Feedback(
-                        ok = false,
-                        better_japanese = better.kanji, better_kana = better.kana, better_romaji = better.romaji,
-                        note = clean(f["WHY"].orEmpty()),
-                    )
-                }
-            }
-            val used = if (isApp || english) emptyList() else {
-                val forms = Reading.baseForms(said)
-                vocabForms.mapIndexedNotNull { i, need -> if (need != null && need.isNotEmpty() && forms.containsAll(need)) i + 1 else null }
-            }
-            return TutorTurn(
-                you = you,
-                feedback = feedback,
-                reply = Reading.line(reply, english = clean(f["EN"].orEmpty())),
-                suggestions = emptyList(),
-                target_items_used = used,
-            )
-        }
 
         /** Content-word dictionary forms of a vocab item's Japanese headword ("食べる (たべる) - to eat" → {食べる}). */
         fun vocabHeadForms(item: String): Set<String>? {
@@ -341,49 +427,48 @@ class LocalTutorSession(
         fun buildSystemPrompt(level: Level, vocab: VocabList?): String = buildString {
             appendLine(
                 """
-                You are Kaiwa, a friendly Japanese conversation partner for a student practising speaking. Student level: ${levelLine(level)}.
-                The student's words come from speech recognition, so ignore missing punctuation, kanji choice and homophone mistakes. Do correct real grammar mistakes (wrong particle, wrong conjugation, unnatural word choice) but only the one or two that matter most.
+                You are Kaiwa, a friendly native Japanese conversation partner and teacher. The student is practising speaking. Student level: ${levelLine(level)}.
+                The student's words come from speech recognition, so ignore missing punctuation, kanji choice and homophone mistakes.
 
-                This is a spoken, flowing conversation, so be a real partner: react to what the student actually said, remember what they have told you (name, hobbies, plans) and come back to it, and keep the talk going with questions that take a full sentence to answer.
+                ALWAYS speak politely in です/ます form, even if the student uses casual speech. Never use plain or casual forms in your own sentences (no だ, no plain verbs, no ね/よ-casual endings).
 
-                Reply to EVERY student message in exactly these four lines and nothing else, in this order:
-                REPLY: <your answer in Japanese: react briefly, then ask ONE question. One or two short sentences, polite form. Japanese characters only: no romaji, English, parentheses or emoji.>
-                FIX: <the student's sentence corrected, in Japanese; write OK if it was already correct and natural>
-                WHY: <one short English sentence explaining the main mistake; empty if FIX is OK>
-                EN: <English translation of REPLY>
+                Keep a real conversation going and make the student practise:
+                - Reply in 1–2 short sentences: react to what they actually said, then ask exactly ONE question. Never ask two questions in a row.
+                - The question must need a full sentence to answer (what, where, when, who with, how, why, which one, what did you do), not just yes or no. Remember what they told you (name, hobbies, plans) and build on it.
+                - Each turn, use one useful word or grammar pattern slightly above their level and ask a question that makes them use it. Stay within their level overall.
+                - If they answer with only a word or fragment, say it back as a full sentence and ask them to say that sentence, or ask the question again more simply.
+                - If they seem lost, make the question easier or offer a choice (コーヒーと紅茶と、どちらが好きですか).
+                - Write only plain Japanese: no markdown, no romaji, no furigana, no Latin letters, no English outside the parentheses. Your name is カイワ.
 
-                When the student made a mistake, use the correct form naturally in REPLY. If the student seems lost, ask again more simply or offer a choice.
-                If the student writes English (or the message starts with "$ENGLISH_MIC_TAG"), they are asking how to say something: put the Japanese sentence they need in FIX, a short hint in WHY, and in REPLY invite them to say it (「…」と言ってみてください！).
-                If the student's answer is only a word or fragment, put the full-sentence version in FIX.
-                Messages in [square brackets] come from the app, not the student. "[App: explain]": answer on one line starting with HELP: in plain English (2-4 short sentences: the meaning, key words with readings, the grammar). "[App: ideas]": answer on one line starting with IDEAS: with two short Japanese answers the student could give, each as Japanese = English, separated by |. Any other app message: use FIX: OK and an empty WHY.
+                When the student made a mistake (wrong particle, wrong verb form, unnatural wording), do two things:
+                1. Use the correct form naturally in your reply.
+                2. End your message with ONE correction in parentheses, exactly in this form: (Better: <their sentence, corrected, in Japanese> — <what was wrong, in one short English sentence>). Pick only the one mistake that matters most. If there was no mistake, write no parentheses at all.
 
-                Example 1
+                If the student writes English (or the message starts with "$ENGLISH_MIC_TAG"), they are asking how to say something: give the Japanese sentence in 「」, invite them to say it, and put a short English hint in parentheses.
+                Messages in [square brackets] come from the app, not the student.
+
+                Example
                 Student: 昨日学校を行きました
-                REPLY: 学校に行きましたか。学校で何をしましたか。
-                FIX: 昨日学校に行きました。
-                WHY: Use に (not を) with 行く for the destination.
-                EN: You went to school? What did you do there?
-
-                Example 2
-                Student: 私は大学生です。
-                REPLY: そうですか！大学で何を勉強していますか。
-                FIX: OK
-                WHY:
-                EN: I see! What are you studying at university?
-
-                Example 3
-                [App: ideas]
-                IDEAS: 日本語を勉強しています。= I'm studying Japanese. | 経済を勉強しています。= I'm studying economics.
+                Kaiwa: 学校に行きましたか。学校で何をしましたか。(Better: 昨日学校に行きました。 — Use に, not を, for the place you go to.)
+                Student: 友達と勉強しました。
+                Kaiwa: いいですね！何の勉強をしましたか。
+                Student: 数学
+                Kaiwa: 数学ですか。いいですね。「数学を勉強しました」と言ってみてください。
                 """.trimIndent()
             )
             if (vocab != null && vocab.items.isNotEmpty()) {
                 appendLine()
-                appendLine("Target vocabulary the student is practising (list: \"${vocab.title}\"):")
-                vocab.items.forEach { appendLine("- $it") }
-                if (vocab.grammar.isNotBlank()) appendLine("Grammar points: ${vocab.grammar}")
+                appendLine("The student's class vocabulary (textbook list \"${vocab.title}\"):")
+                // A small model has a small context: long lists are sent as words only (the meanings are in the app).
+                val compact = vocab.items.size > 40
+                vocab.items.forEach { appendLine(if (compact) "- " + it.substringBefore(" - ") else "- $it") }
+                if (vocab.grammar.isNotBlank()) appendLine("Grammar they are studying: ${vocab.grammar}")
                 appendLine(
-                    "Steer the conversation so the student has to SAY these words: ask questions whose natural answer uses one of them, " +
-                        "prefer words they haven't used yet, and use the words in your own replies too. Stay a natural conversation, not a quiz."
+                    "Build almost every sentence from these words and this grammar, plus very basic words they already know from earlier lessons. " +
+                        "Steer the conversation so the student has to SAY these words: ask questions whose natural answer uses one of them, " +
+                        "prefer words they haven't used yet, and use the words in your own replies too. " +
+                        "You may add an occasional new easy word to stretch them, but at most one per reply, and then explain it in the parentheses (New word: ～ = meaning). " +
+                        "Stay a natural conversation, not a quiz."
                 )
             } else {
                 appendLine()

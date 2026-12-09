@@ -1,0 +1,61 @@
+#grammar ここ / そこ / あそこ / どこ (place words), A は place です (A is at ～), numbers up to まん, いくら (how much), ～かい / がい (floors), ～を ください (please give me ～), ～えん (yen)
+ここ - here
+そこ - there
+あそこ - over there
+しょくどう - cafeteria, retaurant
+うけつけ - reception
+～しつ - ～room
+じむしつ - office
+かいぎしつ - meeting room
+コンピューターしつ - computer room
+トイレ - toilet
+としょしつ - library
+きょうしつ - classroom
+ロビー - lobby
+コピーき - photocopier
+ゆうびんきょく - post office
+びょういん - hospital
+たいしかん - embassy
+ぎんこう - bank
+コンビニ - convenience store
+デパート - department store
+えき - station
+じしょ - dictionary
+ちず - map
+れいぞうこ - refrigerator
+エアコン - air conditioner
+とけい - clock, watch
+でんしレンジ - microwave oven
+せんたくき - washing machine
+そうじき - vacuum cleaner
+ポット - thermos pot
+おちゃ - tea, green tea
+ワイン - wine
+ビール - beer
+チョコレート - chocolate
+くつ - shoes
+ゼロ／れい - zero
+いち - one
+に - two
+さん - three
+よん／し - four
+ご - five
+ろく - six
+なな／しち - seven
+はち - eight
+きゅう／く - nine
+じゅう - ten
+せん（ぜん） - thousand
+まん - ten thousand
+―かい／がい - ―floor
+なん～ - what～, how many～
+なんがい - what floor
+―えん - ―yen
+どこ - where
+いくら - how much
+じゃ - well, then
+ちがいます。 - That’s not right.
+どうも。 - Thanks.（informal）
+おいしいですね。 - It tastes good, doesn’t it?
+ひゃく（びゃく／ぴゃく） - hundred
+～を ください。 - Please give me～.

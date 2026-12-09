@@ -1,0 +1,74 @@
+#grammar へ (to a place), で (by means of transport), と (together with), に (meeting a person), いっしょに / ひとりで, ～ませんか (invitations) and いいですね, dates (～がつ ～にち), いつ, あるいて, ～とき
+たんじょうび - birthday
+バス - bus
+ひこうき - airplane
+でんしゃ - train
+じてんしゃ - bicycle
+ちかてつ - subway, underground railway
+どうぶつえん - zoo
+パンダ - panda
+サラダ - salad
+ケーキ - cake
+プール - swimming pool
+ドライブ - driving
+(お)まつり - festival
+バイク - motorbike
+はなび - fireworks
+(お)てら - temple
+しんかんせん - Shinkansen, the bullet train
+おんせん - hot spring
+ふね - ship, boat
+こうこうせい - high school student
+しゅうまつ - weekend
+なつやすみ - summer vacation
+ふゆやすみ - winter vacation
+らいげつ - next month
+こんげつ - this month
+せんげつ - last month
+きょねん - last year
+ことし - this year
+らいねん - next year
+いきます - go
+かえります - go home, return
+きます - come
+しょくじします - take a meal
+あいます - meet (person＋に)
+―がつ - -th month of the year
+なんがつ - what month
+―にち - -th day of the month
+なんにち - which day of the month
+ついたち - the first day of the month
+ふつか - the second day, two days
+みっか - the third day, three days
+よっか - the fourth day, four days
+いつか - the fifth day, five days
+むいか - the sixth day, six days
+なのか - the seventh day, seven days
+ようか - the eighth day, eight days
+ここのか - the ninth day, nine days
+とおか - the tenth day, ten days
+はつか - the twentieth day, twenty days
+いつ - when
+あるいて - on foot
+いっしょに - together, with
+ひとりで - by oneself, alone
+こんど - next time
+ええ - yes（informal）
+～とき、～ - at the time of～, when～
+いいですね。 - That sounds good.
+すみません。 - I’m sorry.
+ほっかいどう - Hokkaido
+さっぽろ - Sapporo
+せんだい - Sendai
+よこはま - Yokohama
+なごや - Nagoya
+きょうと - Kyoto
+おおさか - Osaka
+ひろしま - Hiroshima
+べっぷ - Beppu
+おおさかじょう - Osaka Castle
+げんばくドーム - Atomic Bomb Memorial Dome
+たなか まさお - Tanaka, Masao
+じゅうよっか - the fourteenth day, fourteen days
+にじゅうよっか - the twenty-fourth day, twenty-four days
+ちょっと……。 - That's a bit… (euphemism used when declining an invitation)

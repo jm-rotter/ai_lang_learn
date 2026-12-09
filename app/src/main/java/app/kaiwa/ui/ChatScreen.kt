@@ -102,8 +102,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.kaiwa.App
-import app.kaiwa.data.Feedback
 import app.kaiwa.data.Line
+import app.kaiwa.data.RubySeg
 import app.kaiwa.data.Settings
 import app.kaiwa.data.Suggestion
 import app.kaiwa.data.VocabList
@@ -205,6 +205,7 @@ fun ChatScreen(listId: String?, onBack: () -> Unit) {
                 .consumeWindowInsets(pad)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
         ) {
+            MetricsBar(state)
             state.vocab?.let { VocabTracker(it, state.usedItems) }
 
             LazyColumn(
@@ -220,7 +221,7 @@ fun ChatScreen(listId: String?, onBack: () -> Unit) {
                 ) { item ->
                     when (item) {
                         is ChatItem.Tutor -> TutorBubble(item, settings, isLast = item.id == lastId, vm)
-                        is ChatItem.Learner -> LearnerBubble(item, settings, vm, onTryAgain = ::mic)
+                        is ChatItem.Learner -> LearnerBubble(item, settings)
                     }
                 }
                 item(key = "footer") {
@@ -523,11 +524,60 @@ private fun TypingBar(
 
 // ---------------------------------------------------------------- bubbles
 
+private const val CLOSERS = "。、，．？！?!,.…」』）)"
+private const val OPENERS = "「『（("
+
+/**
+ * Groups segments that must never be split across lines: closing punctuation stays with the word before it,
+ * opening quotes and the polite prefixes お / ご stay with the word after them.
+ */
+private fun groupSegments(segs: List<RubySeg>): List<List<RubySeg>> {
+    val groups = ArrayList<MutableList<RubySeg>>()
+    var carry = ArrayList<RubySeg>()
+    for (seg in segs) {
+        val t = seg.text
+        when {
+            t.isNotEmpty() && t.all { it in CLOSERS } && groups.isNotEmpty() -> groups.last().add(seg)
+            (t.isNotEmpty() && t.all { it in OPENERS }) || ((t == "お" || t == "ご") && seg.ruby.isEmpty()) -> carry.add(seg)
+            else -> { groups.add((carry + seg).toMutableList()); carry = ArrayList() }
+        }
+    }
+    if (carry.isNotEmpty()) groups.add(carry)
+    return groups
+}
+
+/** Japanese text with small hiragana (furigana) above each kanji word; wraps like normal text. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RubyText(segs: List<RubySeg>, color: Color) {
+    FlowRow {
+        groupSegments(segs).forEach { group ->
+            Row {
+                group.forEach { seg ->
+                    if (seg.text.isBlank()) {
+                        Spacer(Modifier.width(6.dp))
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            // An empty line keeps every segment's baseline aligned.
+                            Text(
+                                seg.ruby.ifEmpty { " " }, fontSize = 12.sp, lineHeight = 14.sp,
+                                color = color.copy(alpha = 0.8f),
+                            )
+                            Text(seg.text, fontSize = 22.sp, lineHeight = 28.sp, color = color)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun Scripts(line: Line, settings: Settings, revealEnglish: Boolean, color: Color) {
-    Text(line.kanji, fontSize = 22.sp, lineHeight = 32.sp, color = color)
-    if (settings.showKana && line.kana.isNotBlank() && line.kana != line.kanji) {
-        Text(line.kana, fontSize = 15.sp, lineHeight = 21.sp, color = color.copy(alpha = 0.75f), modifier = Modifier.padding(top = 2.dp))
+    if (settings.showKana && line.ruby.any { it.ruby.isNotEmpty() }) {
+        RubyText(line.ruby, color)
+    } else {
+        Text(line.kanji, fontSize = 22.sp, lineHeight = 32.sp, color = color)
     }
     if (settings.showRomaji && line.romaji.isNotBlank()) {
         Text(line.romaji, fontSize = 14.sp, lineHeight = 19.sp, color = color.copy(alpha = 0.65f))
@@ -553,44 +603,77 @@ private fun TutorBubble(item: ChatItem.Tutor, settings: Settings, isLast: Boolea
             Row(Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)) {
                 Column(Modifier.weight(1f, fill = false)) {
                     Scripts(item.line, settings, reveal, fg)
-                    if (!settings.showEnglish && !reveal && item.line.english.isNotBlank()) {
-                        Text(
-                            "tap for English", style = MaterialTheme.typography.labelSmall,
-                            color = fg.copy(alpha = 0.5f), modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
                 }
                 IconButton(onClick = { vm.play(item.line.kanji) }, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.AutoMirrored.Filled.VolumeUp, "Play again", Modifier.size(22.dp), tint = fg)
                 }
             }
         }
-        // On-demand help, answered by the on-device model.
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (item.explanation == null) {
-                TextButton(onClick = { vm.explain(item.id) }, enabled = !item.busy) {
-                    Icon(Icons.Default.Lightbulb, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Explain")
+        if (item.tip.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                modifier = Modifier.padding(top = 6.dp).widthIn(max = BubbleMaxWidth),
+            ) {
+                val fg = MaterialTheme.colorScheme.onTertiaryContainer
+                val better = item.tipLine
+                Column(Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 6.dp)) {
+                    if (better == null) {
+                        // still streaming, or a tip with no Japanese in it
+                        Text(item.tip, style = MaterialTheme.typography.bodyMedium, color = fg, modifier = Modifier.padding(end = 8.dp, bottom = 6.dp))
+                    } else {
+                        Text("You could say:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.Top) {
+                            Column(Modifier.weight(1f).padding(top = 2.dp)) {
+                                Scripts(better, settings, false, fg)
+                            }
+                            IconButton(onClick = { vm.play(better.kanji) }, modifier = Modifier.size(40.dp)) {
+                                Icon(Icons.AutoMirrored.Filled.VolumeUp, "Listen", Modifier.size(22.dp), tint = fg)
+                            }
+                        }
+                        if (item.tipWhy.isNotBlank()) {
+                            Text(item.tipWhy, style = MaterialTheme.typography.bodyMedium, color = fg, modifier = Modifier.padding(end = 8.dp, bottom = 6.dp))
+                        }
+                    }
                 }
             }
+        }
+        // The grammar explanation is generated in the background right after the reply, so it is usually ready.
+        var open by rememberSaveable(item.id) { mutableStateOf(false) }
+        val explanation = item.explanation
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = {
+                if (!item.explainDone && !item.explaining) vm.startExplain(item.id)
+                open = !open
+            }) {
+                Icon(Icons.Default.Lightbulb, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    when {
+                        item.explaining -> if (open) "Writing explanation…" else "Explanation (preparing…)"
+                        explanation != null -> if (open) "Hide explanation" else "Show explanation"
+                        else -> "Explain"
+                    }
+                )
+            }
+            if (item.explaining) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
             if (isLast && item.suggestions.isEmpty()) {
-                TextButton(onClick = { vm.ideas(item.id) }, enabled = !item.busy) {
+                TextButton(onClick = { vm.ideas(item.id) }, enabled = !item.ideasBusy) {
                     Icon(Icons.Default.Mic, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Stuck? Ideas")
                 }
+                if (item.ideasBusy) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
             }
-            if (item.busy) CircularProgressIndicator(Modifier.size(16.dp).padding(start = 2.dp), strokeWidth = 2.dp)
         }
-        item.explanation?.let { text ->
+        if (open && !explanation.isNullOrBlank()) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 modifier = Modifier.widthIn(max = BubbleMaxWidth),
             ) {
                 Text(
-                    text, style = MaterialTheme.typography.bodyMedium,
+                    explanation, style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp),
                 )
             }
@@ -625,7 +708,7 @@ private fun SuggestionRow(s: Suggestion, vm: ChatViewModel) {
 }
 
 @Composable
-private fun LearnerBubble(item: ChatItem.Learner, settings: Settings, vm: ChatViewModel, onTryAgain: () -> Unit) {
+private fun LearnerBubble(item: ChatItem.Learner, settings: Settings) {
     var reveal by rememberSaveable { mutableStateOf(false) }
     val fg = MaterialTheme.colorScheme.onPrimaryContainer
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
@@ -638,55 +721,29 @@ private fun LearnerBubble(item: ChatItem.Learner, settings: Settings, vm: ChatVi
                 val line = item.line
                 if (line == null || line.kanji.isBlank()) {
                     Text(item.raw, fontSize = 22.sp, lineHeight = 32.sp, color = fg)
-                    if (line == null) {
-                        LinearProgressIndicator(Modifier.width(60.dp).padding(top = 6.dp), color = fg.copy(alpha = 0.6f))
-                    }
                 } else {
                     Scripts(line, settings, reveal, fg)
                 }
             }
         }
-        item.feedback?.let { FeedbackCard(it, vm, onTryAgain) }
     }
 }
 
+/** Compact performance readout: speech recognition time, time to first token, decode speed, process RAM. */
 @Composable
-private fun FeedbackCard(fb: Feedback, vm: ChatViewModel, onTryAgain: () -> Unit) {
-    if (fb.ok) {
-        if (fb.note.isNotBlank()) {
-            Text(
-                "✓ ${fb.note}", color = goodColor(), style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.widthIn(max = BubbleMaxWidth).padding(top = 4.dp, end = 4.dp),
-                textAlign = TextAlign.End,
-            )
-        }
-        return
+private fun MetricsBar(state: ChatState) {
+    fun ms(v: Long?) = when {
+        v == null -> "–"
+        v >= 1000 -> "%.1f s".format(v / 1000.0)
+        else -> "$v ms"
     }
-    if (fb.better_japanese.isBlank()) return
-    val fg = MaterialTheme.colorScheme.onTertiaryContainer
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-        modifier = Modifier.padding(top = 6.dp).widthIn(max = BubbleMaxWidth),
-    ) {
-        Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp)) {
-            Text("More natural:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.Bold)
-            Text(fb.better_japanese, fontSize = 20.sp, lineHeight = 28.sp, color = fg, modifier = Modifier.padding(top = 2.dp))
-            if (fb.better_kana.isNotBlank() && fb.better_kana != fb.better_japanese) {
-                Text(fb.better_kana, fontSize = 15.sp, lineHeight = 21.sp, color = fg.copy(alpha = 0.75f))
-            }
-            if (fb.better_romaji.isNotBlank()) Text(fb.better_romaji, fontSize = 14.sp, lineHeight = 19.sp, color = fg.copy(alpha = 0.65f))
-            if (fb.note.isNotBlank()) {
-                Text(fb.note, style = MaterialTheme.typography.bodyMedium, color = fg, modifier = Modifier.padding(top = 6.dp))
-            }
-            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                TextButton(onClick = { vm.play(fb.better_japanese) }) {
-                    Icon(Icons.AutoMirrored.Filled.VolumeUp, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Listen")
-                }
-                TextButton(onClick = onTryAgain) {
-                    Icon(Icons.Default.Mic, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Say it")
-                }
-            }
-        }
-    }
+    val tps = if (state.tokensPerSec > 0) "%.1f tok/s".format(state.tokensPerSec) else "–"
+    val ram = if (state.ramMb > 0) "%.2f GB".format(state.ramMb / 1024.0) else "–"
+    Text(
+        "ASR ${ms(state.asrMs)}  ·  TTFT ${ms(state.ttftMs)}  ·  $tps  ·  RAM $ram",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+        maxLines = 1,
+    )
 }

@@ -1,0 +1,59 @@
+#grammar い-adjectives and な-adjectives, A は adjective です / じゃありません, adjective + noun (おおきい まち, きれいな へや), どう / どんな / どれ, あまり～ない, とても, いちばん, が (but) with ～が、～, そして
+はな - flower
+へや - room
+アパート - apartment house
+アニメ - animation
+たべもの - food
+せいかつ - life, living
+やま - mountain
+うみ - sea
+バドミントン - badminton
+スポーツ - sports
+さくら - cherry blossom/tree
+バナナ - banana
+まち - city, town
+ゲームソフト - game software
+コート - coat
+ところ - place
+もの - thing
+しゃしん - photograph
+たてもの - building
+おおきい - big
+ちいさい - small, little
+あたらしい - new
+ふるい - old
+おもしろい - interesting
+たかい - high, expensive
+ひくい - low
+やすい - cheap
+たのしい - enjoyable
+いい - good
+おいしい - delicious
+むずかしい - difficult
+あおい - blue
+ひろい - wide, spacious
+せまい - narrow
+くろい - black
+しろい - white
+あかい - red
+げんき[な] - healthy, lively
+しんせつ[な] - kind
+かんたん[な] - simple, easy
+きれい[な] - beautiful, clean
+にぎやか[な] - lively, active
+しずか[な] - quiet
+べんり[な] - convenient
+ゆうめい[な] - famous
+たいへん[な] - hard, tough
+どう - how
+どんな - what kind of
+どれ - which one (of three or more)
+あまり - not so
+とても - very
+いちばん - number one, the most～
+そして - ～. And ～.
+～が、～。 - ～, but ～.
+いけいようし - い-adjective
+なけいようし - な-adjective
+めいし - noun
+どうし - verb

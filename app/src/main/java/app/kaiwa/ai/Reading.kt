@@ -1,6 +1,7 @@
 package app.kaiwa.ai
 
 import app.kaiwa.data.Line
+import app.kaiwa.data.RubySeg
 import com.atilika.kuromoji.ipadic.Token
 import com.atilika.kuromoji.ipadic.Tokenizer
 
@@ -21,7 +22,7 @@ object Reading {
         val text = japanese.trim()
         if (text.isEmpty()) return Line(english = english)
         val (kana, romaji) = convert(text)
-        return Line(kanji = text, kana = kana, romaji = romaji, english = english)
+        return Line(kanji = text, kana = kana, romaji = romaji, english = english, ruby = rubySegments(text))
     }
 
     private class Seg(
@@ -101,6 +102,53 @@ object Reading {
             prev = t
         }
         return out
+    }
+
+    private val KANJI = Regex("[\\u4E00-\\u9FFF\\u3005\\u3006\\u30F6]")
+
+    private fun isKana(c: Char) = c in '\u3041'..'\u3096' || c in '\u30A1'..'\u30FA' || c == 'ー'
+
+    /**
+     * Splits [text] into pieces for furigana display: each word containing kanji gets its hiragana reading, trimmed
+     * so okurigana stays plain (食べる → [食 with たべ…]: 食+た, べる), and kana-only text carries no reading.
+     */
+    fun rubySegments(text: String): List<RubySeg> {
+        val out = ArrayList<RubySeg>()
+        for (t in tokenizer.tokenize(text)) {
+            val s = t.surface
+            val reading = t.reading?.takeIf { it != "*" }
+            if (reading == null || !KANJI.containsMatchIn(s)) { out += RubySeg(s); continue }
+            val h = toHiragana(reading)
+            var i = 0; var j = 0 // leading kana shared by surface and reading (お金 → お + 金/かね)
+            while (i < s.length && j < h.length && isKana(s[i]) && toHiragana(s[i].toString())[0] == h[j]) { i++; j++ }
+            var ei = s.length; var ej = h.length // trailing okurigana (食べる → 食 + べる)
+            while (ei > i && ej > j && isKana(s[ei - 1]) && toHiragana(s[ei - 1].toString())[0] == h[ej - 1]) { ei--; ej-- }
+            if (i > 0) out += RubySeg(s.substring(0, i))
+            out += RubySeg(s.substring(i, ei), h.substring(j, ej))
+            if (ei < s.length) out += RubySeg(s.substring(ei))
+        }
+        return out
+    }
+
+    /** One morpheme with the tags the grammar notes need. [reading] is hiragana. */
+    data class Tok(
+        val surface: String,
+        val base: String,
+        val reading: String,
+        val pos1: String,
+        val pos2: String,
+        val pos3: String,
+        val conj: String,
+    )
+
+    fun tokens(text: String): List<Tok> = tokenizer.tokenize(text).map {
+        Tok(
+            surface = it.surface,
+            base = it.baseForm?.takeIf { b -> b != "*" } ?: it.surface,
+            reading = toHiragana(it.reading?.takeIf { r -> r != "*" } ?: it.surface),
+            pos1 = it.partOfSpeechLevel1, pos2 = it.partOfSpeechLevel2, pos3 = it.partOfSpeechLevel3,
+            conj = it.conjugationForm ?: "",
+        )
     }
 
     /** Dictionary forms of the content words in [text] (for matching vocab items). */

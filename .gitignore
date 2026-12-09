@@ -10,3 +10,4 @@ keystore.properties
 *.keystore
 .claude/worktrees/
 .kotlin/
+models/

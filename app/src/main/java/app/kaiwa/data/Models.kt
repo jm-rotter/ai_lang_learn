@@ -48,22 +48,19 @@ data class Settings(
     val showEnglish: Boolean = false,
 )
 
-/** A sentence shown in four scripts. */
+/** A piece of text with its reading to show above it (furigana); [ruby] is empty when none is needed. */
+@Serializable
+data class RubySeg(val text: String, val ruby: String = "")
+
+/** A sentence shown in several scripts. */
 @Serializable
 data class Line(
     val kanji: String = "",
     val kana: String = "",
     val romaji: String = "",
     val english: String = "",
-)
-
-@Serializable
-data class Feedback(
-    val ok: Boolean = true,
-    val better_japanese: String = "",
-    val better_kana: String = "",
-    val better_romaji: String = "",
-    val note: String = "",
+    /** [kanji] split into pieces with hiragana readings above the kanji parts. */
+    val ruby: List<RubySeg> = emptyList(),
 )
 
 @Serializable
@@ -72,14 +69,4 @@ data class Suggestion(
     val kana: String = "",
     val romaji: String = "",
     val english: String = "",
-)
-
-/** The structured result of one tutor turn. */
-@Serializable
-data class TutorTurn(
-    val you: Line = Line(),
-    val feedback: Feedback = Feedback(),
-    val reply: Line = Line(),
-    val suggestions: List<Suggestion> = emptyList(),
-    val target_items_used: List<Int> = emptyList(),
 )

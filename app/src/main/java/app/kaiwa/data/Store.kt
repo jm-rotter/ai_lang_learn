@@ -15,8 +15,32 @@ class Store(context: Context) {
     private val _settings = MutableStateFlow(load("settings") ?: Settings())
     val settings: StateFlow<Settings> = _settings
 
-    private val _lists = MutableStateFlow(load<List<VocabList>>("lists") ?: sampleLists())
+    private val appContext = context.applicationContext
+
+    private val _lists = MutableStateFlow(seedTextbook(load<List<VocabList>>("lists") ?: sampleLists()))
     val lists: StateFlow<List<VocabList>> = _lists
+
+    /**
+     * Adds the textbook lists bundled in assets/daichi (Nihongo Shokyu 1 Daichi, lessons 1–7) once. Lists you edit
+     * or delete afterwards stay that way.
+     */
+    private fun seedTextbook(current: List<VocabList>): List<VocabList> {
+        if (prefs.getInt("daichi_seed", 0) >= DAICHI_SEED) return current
+        val lessons = (1..7).mapNotNull { n ->
+            runCatching {
+                val lines = appContext.assets.open("daichi/lesson$n.txt").bufferedReader().readLines()
+                VocabList(
+                    id = "daichi1-l$n",
+                    title = "Daichi 1 — Lesson $n",
+                    items = lines.filter { it.isNotBlank() && !it.startsWith("#") },
+                    grammar = lines.firstOrNull { it.startsWith("#grammar ") }?.removePrefix("#grammar ").orEmpty(),
+                )
+            }.getOrNull()
+        }
+        val merged = lessons + current.filterNot { l -> lessons.any { it.id == l.id } || l.title.startsWith("Sample:") }
+        prefs.edit().putString("lists", json.encodeToString(merged)).putInt("daichi_seed", DAICHI_SEED).apply()
+        return merged
+    }
 
     fun updateSettings(transform: (Settings) -> Settings) {
         _settings.value = transform(_settings.value)
@@ -45,6 +69,8 @@ class Store(context: Context) {
         prefs.getString(key, null)?.let { runCatching { json.decodeFromString<T>(it) }.getOrNull() }
 
     companion object {
+        private const val DAICHI_SEED = 1
+
         fun newId(): String = UUID.randomUUID().toString()
 
         private fun sampleLists() = listOf(

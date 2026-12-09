@@ -1,0 +1,58 @@
+#grammar Polite verbs ～ます / ～ません / ～ませんか / ～ましょう, を (object), で (place of action), に / から (time), frequency and time words (まいにち, ときどき, いつも, きょう, あした), N と N
+パン - bread
+さかな - fish
+くだもの - fruit
+やさい - vegetable
+カレー - curry
+ぎゅうにゅう - milk
+たまご - egg
+えいが - movie
+おんがく - music
+クラシック - classical music
+ジャズ - jazz
+ロック - rock music
+ジェー - J-pop(Japanese pop music)
+テニス - tennis
+しゅくだい - homework
+ジョギング - jogging
+サッカー - soccer
+ゲーム - game
+てがみ - letter
+おかね - money
+きって - postage stamp
+としょかん - library
+こうえん - park
+うち - home, house
+レストラン - restaurant
+スーパー - supermarket
+～や - ～shop
+パンや - bakery
+ひるごはん - lunch
+あさごはん - breakfast
+ばんごはん - dinner, supper
+ごはん - meal, cooked rice
+(お)べんとう - boxed lunch
+りょうり - cooking, dish
+こんばん - this evening, tonight
+あした - tomorrow
+きょう - today
+あさって - the day after tomorrow
+まいあさ - every morning
+まいばん - every night
+まいにち - every day
+たべます - eat
+のみます - drink
+かいます - buy
+かきます - write
+ききます - listen
+みます - see, watch
+よみます - read
+します - do, play
+おろします[おかねを～] - withdraw[money]
+なに - what
+いつも - always
+ときどき - sometimes
+それから - then, after that
+しつもん - question
+(お)さけ - alcoholic beverage, Japanese rice wine
+ジェーポップ - J-pop (Japanese pop music)

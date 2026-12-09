@@ -1,0 +1,52 @@
+#grammar これ / それ / あれ (this / that / that over there), この / その / あの + noun, A は B ですか, なん (what) / だれ (who), の (whose / about), そうです / ちがいます, ～も (too)
+これ - this（thing near the speaker）
+それ - that（thing near the listener）
+あれ - that（thing over there）
+この - this～, this～near the speaker
+その - that～, that～near the listener
+あの - that～, that～over there
+ノート - notebook
+ほん - book
+ざっし - magazine
+パソコン - personal computer
+かさ - umbrella
+かばん - bag
+テレビ - TV
+ボールペン - ballpoint pen
+さいふ - wallet, purse
+しんぶん - newspaper
+しお - salt
+しょうゆ - soy sauce
+ソース - sauce, Worcestershire sauce
+うどん - wheat noodles
+そば - buckwheat noodles
+みず - water
+ジュース - juice
+こうちゃ - English tea
+コーヒー - coffee
+カタログ - catalog
+コンピューター - computer
+カメラ - camera
+けいたいでんわ - mobile phone
+くるま - car
+～せい - made in/by～
+ひと - person
+シャープペンシル - mechanical pencil
+とりにく - chicken
+ぶたにく - pork
+ぎゅうどん - beef and onion on rice
+ぎゅうにく - beef
+にく - meat
+おやこどん - chicken and egg on rice
+ラーメン - Chinese noodles
+C D - compact disc
+～ご - ～language
+なん - what
+だれ - who
+ドイツ - Germany
+イタリア - Italy
+イギリス - England, U.K.
+わたなべ あき - Watanabe, Aki
+すきやき - dish of beef, soy bean curd and vegetables
+やきにくていしょく - set menu of grilled beef/pork, soup and rice
+シーディー - compact disc

@@ -1,0 +1,72 @@
+#grammar Telling time (～じ ～ふん), days of the week, ～から ～まで (from ～ until ～), ～に (at a time), ～ごろ (around), past tense ～ました / ～ませんでした, ～はじまります / おわります, なんじ / なんようび
+いま - now
+ごぜん - morning, a.m.
+ごご - afternoon, p.m.
+―じ - ―o’clock
+―ふん／ぷん - ―minute
+―じはん - half past―
+なんじ - what time
+なんぷん - what minute
+インターネット - Internet
+メール - e-mail
+コンサート - concert
+せつめい - explanation
+～かい - ～meeting/party, gathering
+せつめいかい - explanatory meeting
+パーティー - party
+ぶんぽう - grammar
+かいわ - conversation
+かんじ - kanji, Chinese character
+ていしょく - set menu
+アルバイト - part-time job
+(お)ふろ - bath
+おすもうさん - sumo wrestler
+みなさん - everyone
+せんしゅう - last week
+こんしゅう - this week
+らいしゅう - next week
+まいしゅう - every week
+げつようび - Monday
+かようび - Tuesday
+すいようび - Wednesday
+もくようび - Thursday
+きんようび - Friday
+どようび - Saturday
+にちようび - Sunday
+なんようび - what day of the week
+きのう - yesterday
+おととい - the day before yesterday
+あさ - morning
+けさ - this morning
+ひる - noon, daytime
+ばん - evening, night
+よる - night
+おきます - get up, wake up
+ねます - go to bed, sleep
+べんきょうします - study
+けんきゅうします - do research
+はたらきます - work
+およぎます - swim
+おわります - finish, end
+はじまります - start
+れんしゅうします - practice
+はいります - enter (place＋に)
+やすみます - take a rest, take a holiday
+つくります - make
+―さい - ―years old
+なんさい - how old
+～から - from～
+～まで - to～, until～
+～ごろ - about～, around～
+もしもし - hello（expression used on the phone）
+おはよう ございます。 - Good morning.
+ロンドン - London
+ペキン - Beijing
+とうきょう - Tokyo
+シカゴ - Chicago
+ニューヨーク - New York
+カイロ - Cairo
+バンコク - Bangkok
+シドニー - Sydney
+サンパウロ - Sao Paulo
+モンゴル - Mongolia

@@ -1,0 +1,51 @@
+#grammar A は B です / B じゃありません (A is B), か questions, A の B (of / belonging to), も (also), ～さん, ～から きました (I come from ～), self-introduction (はじめまして, よろしくおねがいします)
+わたし - I
+がくせい - student
+～じん - a nation of ～
+エンジニア - engineer
+～いん - a member of ～
+ぎんこういん - bank employee
+かいしゃいん - company employee
+せんせい - teacher, instructor
+けんきゅういん - researcher
+にほんごがっこう - Japanese language school
+だいがく - university
+りょう - dormitory
+かんりにん - concierge, caretaker
+（お）なまえ - （someone else’s）name
+（お）くに - （someone else’s）country
+しゅみ - hobby
+すいえい - swimming
+がっこう - school
+ともだち - friend
+はい - yes
+いいえ - no
+～さん - Mr./Ms.～
+そうです。 - That’s right.
+はじめまして。 - How do you do?
+く - onegaishimasu.（kochirakoso
+すみません。 - Excuse me.
+おなまえは？ - May I have your name?
+おくには どちらですか。 - Where are you from?
+～から きました。 - I came from～.
+～は？ - How about～?
+そうですか。 - I see.
+れい - example
+ちゅうごく - China
+ペルー - Peru
+オーストラリア - Australia
+フランス - France
+ベトナム - Vietnam
+タイ - Thailand
+にほん - Japan
+アメリカ - America, U.S.A.
+かんこく - Korea
+すずき きょうこ - Suzuki, Kyoko
+さとう さゆり - Sato, Sayuri
+のぐち おさむ - Noguchi, Osamu
+いわさき いちろう - Iwasaki, Ichiro
+きむら はるえ - Kimura, Harue
+きむら ひろし - Kimura, Hiroshi
+つかいましょう - Let’s use it.
+どうぞ よろしく おねがいします。 - Nice to meet you.
+こちらこそ どうぞ よろしく おねがいします。 - Same to you. / Nice to meet you too.

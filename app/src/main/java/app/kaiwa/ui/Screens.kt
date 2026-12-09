@@ -306,9 +306,13 @@ fun SettingsScreen(store: Store, onBack: () -> Unit) {
                     }
                 }
                 Text(
-                    if (hasModel) "Model installed (${llm.modelFile.length() / (1024 * 1024)} MB)."
-                    else "No model yet. Download a .litertlm model (see the README: Gemma 3n E2B is recommended), " +
-                        "then pick it here. It is copied into the app once and everything after runs offline.",
+                    llm.modelFile?.let { "Model: ${it.name} (${it.length() / (1024 * 1024)} MB)" }
+                        ?: "No model yet. Easiest: run setup_model.sh on your computer (see the README), or " +
+                        "download a .litertlm file onto the phone and pick it below.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    "Models are read from ${llm.modelDir.path}/ , so `adb push file.litertlm` there works with no copy.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
@@ -343,7 +347,7 @@ fun SettingsScreen(store: Store, onBack: () -> Unit) {
             }
 
             Section("Show in chat")
-            Toggle("Kana reading", null, s.showKana) { v -> store.updateSettings { it.copy(showKana = v) } }
+            Toggle("Furigana", "Small hiragana above kanji", s.showKana) { v -> store.updateSettings { it.copy(showKana = v) } }
             Toggle("Romaji", null, s.showRomaji) { v -> store.updateSettings { it.copy(showRomaji = v) } }
             Toggle("English translation", "Off = tap a bubble to reveal", s.showEnglish) { v ->
                 store.updateSettings { it.copy(showEnglish = v) }
